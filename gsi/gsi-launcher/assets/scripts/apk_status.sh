@@ -13,10 +13,14 @@ echo "free_kb=$(df -k /data/local/tmp 2>/dev/null | awk 'NR==2{print $4}')"
 echo "battery=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null | tr -d ' \r')"
 echo "host_ui=$(pidof surfaceflinger >/dev/null 2>&1 && echo 1 || echo 0)"
 echo "stage=$([ -d "$STAGE" ] && echo 1 || echo 0)"
-echo "sevenzip=$([ -x "$STAGE/7zz" ] && echo 1 || echo 0)"
 echo "image_present=$([ -f "$STAGE/system.raw" ] && echo 1 || echo 0)"
 echo "image_size=$(stat -c%s "$STAGE/system.raw" 2>/dev/null)"
-echo "image_verified=$(cat "$STAGE/.image_verified" 2>/dev/null | tr -d ' \r')"
+MARKER=$(cat "$STAGE/.image_verified" 2>/dev/null | tr -d ' \r')
+if [ -n "$MARKER" ] && [ "$MARKER" = "$(stat -c 'local:%i:%s:%Y' "$STAGE/system.raw" 2>/dev/null)" ]; then
+    echo "image_ready=1"
+else
+    echo "image_verified=$MARKER"
+fi
 echo "userdata_present=$([ -f "$STAGE/userdata.img" ] && echo 1 || echo 0)"
 echo "userdata_size=$(stat -c%s "$STAGE/userdata.img" 2>/dev/null)"
 echo "userdata_used_kb=$(du -k "$STAGE/userdata.img" 2>/dev/null | awk '{print $1}')"

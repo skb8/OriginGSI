@@ -1,46 +1,18 @@
 package com.iqoofurry.gsi;
 
-import android.content.Context;
+import java.util.Map;
 
-import org.json.JSONObject;
+final class GsiInfo {
+    // Образ, который предыдущие версии проверяли при установке.
+    private static final String LEGACY_IMAGE_SIZE = "2733260800";
+    private static final String LEGACY_IMAGE_SHA256 =
+            "7b9ba62e8b48b6e40432be949ae0858a8971175c79502550e74691222d3889ff";
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
+    private GsiInfo() {}
 
-/** Пины GSI/payload из assets/gsi.json. */
-public final class GsiInfo {
-
-    public static final String STAGE = "/data/local/tmp/z9_stage";
-
-    public String version = "";
-    public String url = "";
-    public String archiveSha256 = "";
-    public long archiveSize = 0;
-    public String imageName = "";
-    public String imageSha256 = "";
-    public long imageSize = 0;
-
-    public static GsiInfo load(Context context) throws Exception {
-        String json = readAsset(context, "gsi.json");
-        JSONObject o = new JSONObject(json);
-        GsiInfo i = new GsiInfo();
-        i.version = o.optString("version");
-        i.url = o.optString("url");
-        i.archiveSha256 = o.optString("archive_sha256");
-        i.archiveSize = o.optLong("archive_size");
-        i.imageName = o.optString("image_name");
-        i.imageSha256 = o.optString("image_sha256");
-        i.imageSize = o.optLong("image_size");
-        return i;
-    }
-
-    public static String readAsset(Context context, String path) throws Exception {
-        try (InputStream in = context.getAssets().open(path)) {
-            ByteArrayOutputStream b = new ByteArrayOutputStream();
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
-            return b.toString("UTF-8");
-        }
+    static boolean isReady(Map<String, String> status) {
+        return "1".equals(status.get("image_ready"))
+                || (LEGACY_IMAGE_SIZE.equals(status.get("image_size"))
+                && LEGACY_IMAGE_SHA256.equalsIgnoreCase(status.get("image_verified")));
     }
 }

@@ -24,15 +24,15 @@ zygote и приложения — гостевыми. Управление вы
   того как экран погаснет, кнопки можно отпустить.
 - Health-watchdog: аварийный возврат при сбое загрузки, падении
   `system_server` или низком заряде.
-- Скачивание GSI с SourceForge с докачкой, проверка sha256 архива,
-  распаковка потоком, проверка образа и payload.
+- Импорт системного `.img` через выбор файла Android. Лаунчер проверяет
+  формат ext4, разворачивает Android sparse при необходимости и устанавливает payload.
 - Гостевая `/data` — разреженный ext4-образ `userdata.img` (логически
   16 ГиБ). Приложения и настройки гостя переживают выход и повторный запуск,
   а на диске образ занимает только фактически записанные блоки.
-- Образ, payload и логи — в `/data/local/tmp/z9_stage`; кэш загрузки —
-  в приватном каталоге приложения. Стоковые данные не изменяются.
+- Подготовленный образ, payload и логи хранятся в `/data/local/tmp/z9_stage`.
+  Стоковые данные не изменяются.
 
-Текущая версия APK: **1.7.4** (`versionCode 21`), пакет `com.iqoofurry.gsi`.
+Текущая версия APK: **1.8.0** (`versionCode 22`), пакет `com.iqoofurry.gsi`.
 
 ---
 
@@ -57,15 +57,20 @@ Root в SukiSU временный и может теряться после пе
 
 ### 1. Собрать APK
 
-Нужен Android SDK с `build-tools/34.0.0` и `platforms/android-34`.
+В форке включите GitHub Actions на вкладке **Actions**. Workflow **Build APK**
+запускается при push, pull request и вручную через **Run workflow**.
+Откройте выполненный запуск и скачайте артефакт **OriginGSI-APK** с APK и
+его SHA-256. Каждый запуск Actions создаёт новый отладочный ключ.
+Android потребует удалить предыдущий APK, если он подписан другим ключом.
+
+Для локальной сборки нужны JDK 17 или новее и Android SDK с `build-tools/35.0.0`
+и `platforms/android-34`.
 
 ```sh
 SDK=/path/to/android-sdk ./gsi/gsi-launcher/build_apk.sh
 ```
 
-Результат: `gsi/gsi-launcher/dist/z9-gsi-launcher.apk`.
-Готовый APK также лежит в
-[Releases](https://github.com/iqoofurry/OriginGSI/releases).
+Результат сборки появится в `gsi/gsi-launcher/dist/`.
 
 ### 2. Установить на телефон
 
@@ -80,11 +85,11 @@ adb shell pm install -r -g --user 0 /data/local/tmp/origin-gsi.apk
 ### 3. Подготовить GSI
 
 1. Откройте **OriginGSI** и выдайте приложению root в SukiSU.
-2. Нажмите **«Скачать и подготовить»** — архив скачается с SourceForge,
-   проверится по sha256, распакуется и разложится в
-   `/data/local/tmp/z9_stage`.
-3. Нажмите **«Запустить LineageOS»**. Приложение свернётся, экран перейдёт
-   в гостевую систему.
+2. Нажмите **«Импорт .img»** и выберите системный образ в хранилище.
+   Для архива `.7z` или `.zip` сначала извлеките `.img`. Приложение
+   подготовит образ в фоне и сохранит его как `/data/local/tmp/z9_stage/system.raw`.
+3. Когда появится статус **«Образ готов к запуску»**, нажмите **«Запустить GSI»**.
+   Приложение свернётся, экран перейдёт в гостевую систему.
 
 ### 4. Выйти обратно в OriginOS
 
@@ -136,13 +141,12 @@ OriginOS (host)
 .
 ├── README.md
 ├── .gitignore
+├── .github/workflows/build-apk.yml
 └── gsi/gsi-launcher/            # OriginGSI: APK-лаунчер
     ├── src/                     # Java-исходники
     ├── res/                     # layout, strings, drawables
     ├── assets/scripts/          # скрипты контейнера (payload)
     ├── assets/payload/          # бинарники payload
-    ├── assets/7zz               # распаковщик 7z (arm64)
-    ├── assets/gsi.json          # закреплённые параметры GSI
     ├── assets/payload.list      # sha256 файлов payload
     ├── payload.map              # карта «куда / откуда / права»
     ├── AndroidManifest.xml
@@ -154,20 +158,13 @@ OriginOS (host)
 
 ---
 
-## Закреплённый образ
+## Совместимость образов
 
-| Параметр | Значение |
-|---|---|
-| GSI | LineageOS 23.2, Vanilla, EXT4 |
-| Версия | `20260524` |
-| Источник | SourceForge, MisterZtr |
-| Архив sha256 | `4eba20225472917923c4ba6f2367ba99babcd4c847b03ddd97c315745c54c2da` |
-| Размер архива | `922022276` |
-| Образ sha256 | `7b9ba62e8b48b6e40432be949ae0858a8971175c79502550e74691222d3889ff` |
-| Размер образа | `2733260800` |
-
-Любое несовпадение размера или sha256 блокирует запуск. Подменить образ
-без выпуска нового APK нельзя.
+Импорт поддерживает системные ext4-образы в обычном и Android sparse формате.
+Скрипты запуска и патчи контейнера рассчитаны на arm64-образ
+`LineageOS-23.2-20260524-VANILLA-EXT4-GSI.img` от MisterZtr. Другие сборки
+могут импортироваться, но их запуск не проверялся. Образ, подготовленный
+предыдущей версией приложения, можно запустить сразу после обновления.
 
 ---
 
@@ -245,25 +242,9 @@ OriginOS (host)
 Если APK недоступен, но есть root, ADB и уже разложенный payload:
 
 ```sh
-adb shell mkdir -p /data/local/tmp/z9_stage
-adb push LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z /data/local/tmp/z9_stage/vanilla.7z
-```
-
-```sh
-su -c '
-  cd /data/local/tmp/z9_stage
-  LD_LIBRARY_PATH=$PWD/lib ./7zz e -so vanilla.7z \
-    LineageOS-23.2-20260524-VANILLA-EXT4-GSI.img > system.raw.part
-  echo "7b9ba62e8b48b6e40432be949ae0858a8971175c79502550e74691222d3889ff  system.raw.part" | sha256sum -c -
-  mv -f system.raw.part system.raw
-  chcon u:object_r:apex_data_file:s0 system.raw
-  echo 7b9ba62e8b48b6e40432be949ae0858a8971175c79502550e74691222d3889ff > .image_verified
-'
-```
-
-```sh
-su -c 'sh /data/local/tmp/z9_stage/20_prepare.sh'
-su -c 'sh /data/local/tmp/z9_stage/start_bg.sh'
+adb push LineageOS-23.2-20260524-VANILLA-EXT4-GSI.img /data/local/tmp/gsi-import.img
+adb shell "su -c 'sh /data/local/tmp/z9_stage/apk_import_gsi.sh /data/local/tmp/gsi-import.img 2733260800'"
+adb shell "su -c 'sh /data/local/tmp/z9_stage/start_bg.sh'"
 ```
 
 Возврат:

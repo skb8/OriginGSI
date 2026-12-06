@@ -2,6 +2,7 @@ package com.iqoofurry.gsi;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -19,13 +20,13 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
 
+    private static final int PICK_IMAGE = 2;
     private static final String PREFS = "gsi";
     private static final String PREF_AUTOROT = "autorot";
     private static final String PREF_WIPE = "wipe";
@@ -52,9 +53,12 @@ public class MainActivity extends Activity {
     private Spinner spinner;
     private CheckBox checkWipe;
 
-    private GsiInfo info;
     private final Map<String, String> status = new HashMap<>();
     private boolean refreshing = false;
+    private boolean refreshAgain = false;
+    private int pendingImport = -1;
+    private boolean showingImport = false;
+    private boolean changingSession = false;
 
     private final Pipeline.Listener pipelineListener = new Pipeline.Listener() {
         @Override
@@ -91,13 +95,6 @@ public class MainActivity extends Activity {
         btnLog = findViewById(R.id.btn_refresh_log);
         spinner = findViewById(R.id.spinner_autorot);
         checkWipe = findViewById(R.id.check_wipe);
-
-        try {
-            info = GsiInfo.load(this);
-        } catch (Exception e) {
-            info = new GsiInfo();
-            toast("gsi.json: " + e.getMessage());
-        }
 
         setupSpinner();
         setupButtons();
@@ -155,14 +152,16 @@ public class MainActivity extends Activity {
         btnPrepare.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                startPrepare();
+                pickImage();
             }
         });
         btnCancel.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                Pipeline.cancel();
-                toast("Отмена: загрузка остановится, докачка продолжится при следующем запуске");
+                if (Pipeline.cancel()) {
+                    btnCancel.setVisibility(View.GONE);
+                    toast("Отмена импорта…");
+                }
             }
         });
         btnDelete.setOnClickListener(new View.OnClickListener() {
@@ -194,8 +193,12 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- status
 
     private void refreshStatus() {
-        if (refreshing) return;
+        if (refreshing) {
+            refreshAgain = true;
+            return;
+        }
         refreshing = true;
+        updateButtons();
         executor.execute(new Runnable() {
             @Override
             public void run() {
@@ -204,6 +207,11 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         refreshing = false;
+                        if (refreshAgain) {
+                            refreshAgain = false;
+                            refreshStatus();
+                            return;
+                        }
                         status.clear();
                         status.putAll(m);
                         renderStatus();
@@ -247,11 +255,8 @@ public class MainActivity extends Activity {
         String arch = str(status.get("arch"));
         long freeKb = num(status.get("free_kb"));
         long imageSize = num(status.get("image_size"));
-        String marker = str(status.get("image_verified"));
-        boolean imagePresent = "1".equals(status.get("image_present")) || imageSize > 0;
-        boolean imageOk = info != null && info.imageSize > 0
-                && imageSize == info.imageSize
-                && info.imageSha256.equalsIgnoreCase(marker);
+        boolean imagePresent = "1".equals(status.get("image_present"));
+        boolean imageOk = GsiInfo.isReady(status);
 
         if (root) {
             sysStatus.setText("Root: есть");
@@ -260,35 +265,31 @@ public class MainActivity extends Activity {
             sysStatus.setText("Root: нет");
             setColor(sysStatus, R.color.err);
         }
-        String free = freeKb > 0 ? GsiDownloader.human(freeKb * 1024L) : "?";
+        String free = freeKb > 0 ? Pipeline.formatSize(freeKb * 1024L) : "?";
         sysDetail.setText(arch + " • свободно " + free + " в /data");
 
         if (imageOk) {
-            imgStatus.setText("Образ проверен");
+            imgStatus.setText("Образ готов к запуску");
             setColor(imgStatus, R.color.ok);
         } else if (imagePresent) {
-            imgStatus.setText(imageSize > 0 ? "Образ не проверен" : "Образ повреждён");
+            imgStatus.setText(imageSize > 0 ? "Образ требует повторного импорта" : "Образ повреждён");
             setColor(imgStatus, R.color.warn);
         } else {
-            imgStatus.setText("Образ не скачан");
+            imgStatus.setText("Образ не выбран");
             setColor(imgStatus, R.color.text_dim);
         }
         StringBuilder d = new StringBuilder();
-        d.append("LineageOS 23.2 • 2026-05-24 • VANILLA EXT4");
-        if (imageSize > 0) d.append("\nРазмер: ").append(GsiDownloader.human(imageSize));
+        if (imageSize > 0) d.append("Размер: ").append(Pipeline.formatSize(imageSize));
+        else d.append("Выберите системный .img с файловой системой ext4.");
         long userdataUsedKb = num(status.get("userdata_used_kb"));
         if ("1".equals(str(status.get("userdata_present")))) {
             d.append("\nГостевые данные: ")
-                    .append(GsiDownloader.human(userdataUsedKb * 1024L))
+                    .append(Pipeline.formatSize(userdataUsedKb * 1024L))
                     .append(" из 16 ГиБ");
         }
-        if (!imageOk) d.append("\nБудет скачан с SourceForge и проверен по sha256.");
         imgDetail.setText(d.toString());
 
-        btnDelete.setEnabled(imagePresent && !Pipeline.running);
-        btnPrepare.setEnabled(root && !Pipeline.running);
-        btnPrepare.setText(imagePresent ? "Проверить / переустановить" : getString(R.string.btn_prepare));
-        btnStart.setEnabled(root && imageOk && !Pipeline.running);
+        updateButtons();
 
         renderSession();
 
@@ -340,30 +341,55 @@ public class MainActivity extends Activity {
 
     // -------------------------------------------------------------- pipeline
 
-    private void startPrepare() {
-        if (!RootShell.isRoot()) {
-            toast("Нет root: подготовка невозможна");
-            return;
+    private boolean busy() {
+        return Pipeline.running || pendingImport >= 0 || changingSession;
+    }
+
+    private void updateButtons() {
+        boolean idle = !busy() && !refreshing;
+        boolean root = "0".equals(status.get("root"));
+        btnPrepare.setEnabled(idle && root);
+        btnDelete.setEnabled(idle && root && "1".equals(status.get("image_present")));
+        btnStart.setEnabled(idle && root && GsiInfo.isReady(status));
+    }
+
+    private void pickImage() {
+        if (busy()) return;
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        // Поставщики документов по-разному маркируют .img. Формат проверяется при чтении.
+        picker.setType("*/*");
+        try {
+            startActivityForResult(picker, PICK_IMAGE);
+        } catch (ActivityNotFoundException e) {
+            toast("Системный выбор файлов недоступен");
         }
-        if (Pipeline.running) {
-            toast("Подготовка уже идёт");
-            return;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_IMAGE || resultCode != RESULT_OK || data == null
+                || data.getData() == null || busy()) return;
+
+        Intent prepare = new Intent(this, PipelineService.class);
+        prepare.setAction(PipelineService.ACTION_PREPARE);
+        prepare.setData(data.getData());
+        prepare.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startForegroundService(prepare);
+            pendingImport = Pipeline.prepareCount;
+            updateButtons();
+        } catch (IllegalStateException | SecurityException e) {
+            toast("Не удалось начать импорт: " + e.getMessage());
         }
-        Intent i = new Intent(this, PipelineService.class);
-        i.setAction(PipelineService.ACTION_PREPARE);
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
-        else startService(i);
-        ui.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                renderPipeline();
-            }
-        }, 300);
     }
 
     private void renderPipeline() {
         boolean running = Pipeline.running;
         if (running) {
+            pendingImport = -1;
+            showingImport = true;
             progress.setVisibility(View.VISIBLE);
             progressText.setVisibility(View.VISIBLE);
             if (Pipeline.percent >= 0) {
@@ -376,27 +402,28 @@ public class MainActivity extends Activity {
             if (Pipeline.status != null && Pipeline.status.length() > 0) {
                 t.append(" • ").append(Pipeline.status);
             }
-            if (Pipeline.total > 0) {
-                t.append("\n").append(GsiDownloader.human(Pipeline.done))
-                        .append(" / ").append(GsiDownloader.human(Pipeline.total));
-                if (Pipeline.speed > 0) t.append(" • ").append(GsiDownloader.human(Pipeline.speed)).append("/с");
+            if (Pipeline.done > 0 || Pipeline.total > 0) {
+                t.append("\n").append(Pipeline.formatSize(Pipeline.done));
+                if (Pipeline.total > 0) t.append(" / ").append(Pipeline.formatSize(Pipeline.total));
             }
             progressText.setText(t.toString());
-            btnPrepare.setEnabled(false);
-            btnCancel.setVisibility(View.VISIBLE);
-            btnStart.setEnabled(false);
+            btnCancel.setVisibility(Pipeline.cancellable ? View.VISIBLE : View.GONE);
+            btnCancel.setEnabled(Pipeline.cancellable);
             logView.setText(Pipeline.logText());
         } else {
             progress.setVisibility(View.GONE);
             progressText.setVisibility(View.GONE);
             btnCancel.setVisibility(View.GONE);
-            if (Pipeline.success || (Pipeline.error != null && Pipeline.error.length() > 0)) {
+            if (showingImport || (pendingImport >= 0 && pendingImport != Pipeline.prepareCount)) {
+                showingImport = false;
+                pendingImport = -1;
                 String text = Pipeline.success ? "Подготовка завершена" : "Ошибка: " + Pipeline.error;
                 toast(text);
                 if (Pipeline.logText().length() > 0) logView.setText(Pipeline.logText());
                 refreshStatus();
             }
         }
+        updateButtons();
     }
 
     // ---------------------------------------------------------------- actions
@@ -408,12 +435,17 @@ public class MainActivity extends Activity {
                         + "Гостевые данные не затрагиваются.")
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Удалить", (d, w) -> {
+                    if (busy()) return;
+                    changingSession = true;
+                    updateButtons();
                     executor.execute(() -> {
                         RootShell.Result r = RootShell.run(
-                                "rm -f " + Pipeline.STAGE + "/system.raw "
+                                "if grep -Fq ' " + Pipeline.STAGE + "/rootfs ' /proc/self/mountinfo;"
+                                        + " then exit 1; fi; rm -f " + Pipeline.STAGE + "/system.raw "
                                         + Pipeline.STAGE + "/system.raw.part "
                                         + Pipeline.STAGE + "/.image_verified", 60);
                         ui.post(() -> {
+                            changingSession = false;
                             toast(r.code == 0 ? "Образ удалён" : "Не удалось удалить");
                             refreshStatus();
                         });
@@ -427,12 +459,8 @@ public class MainActivity extends Activity {
             toast("Нет root");
             return;
         }
-        long imageSize = num(status.get("image_size"));
-        boolean imageOk = info != null && info.imageSize > 0
-                && imageSize == info.imageSize
-                && info.imageSha256.equalsIgnoreCase(str(status.get("image_verified")));
-        if (!imageOk) {
-            toast("Сначала скачайте и проверьте образ");
+        if (!GsiInfo.isReady(status)) {
+            toast("Сначала импортируйте образ");
             return;
         }
 
@@ -441,7 +469,7 @@ public class MainActivity extends Activity {
             new AlertDialog.Builder(this)
                     .setTitle("Слишком низкий заряд")
                     .setMessage("Батарея: " + battery + "%.\n\n"
-                            + "Для запуска LineageOS нужно минимум 10%. Иначе "
+                            + "Для запуска GSI нужно минимум 10%. Иначе "
                             + "watchdog вернёт host почти сразу, и вы увидите "
                             + "чёрный экран.\n\nЗарядите телефон и попробуйте снова.")
                     .setPositiveButton("Понятно", null)
@@ -450,10 +478,10 @@ public class MainActivity extends Activity {
         }
         long freeKb = num(status.get("free_kb"));
         StringBuilder msg = new StringBuilder();
-        msg.append("✓ Root\n✓ Образ проверен по sha256\n");
+        msg.append("✓ Root\n✓ Образ подготовлен\n");
         msg.append(battery > 0 ? "✓ Заряд " + battery + "%" : "• Заряд неизвестен");
-        msg.append("\n• Свободно ").append(freeKb > 0 ? GsiDownloader.human(freeKb * 1024L) : "?");
-        msg.append("\n\nЭкран перейдёт в LineageOS, приложение закроется.");
+        msg.append("\n• Свободно ").append(freeKb > 0 ? Pipeline.formatSize(freeKb * 1024L) : "?");
+        msg.append("\n\nЭкран перейдёт в гостевую систему, приложение закроется.");
         msg.append("\nВыход: Vol Up + Vol Down 2 секунды.");
         if (autoReturnSeconds() == 0) {
             msg.append("\nАвто-возврат выключен (только при сбое).");
@@ -468,7 +496,7 @@ public class MainActivity extends Activity {
         }
 
         new AlertDialog.Builder(this)
-                .setTitle("Запустить LineageOS?")
+                .setTitle("Запустить GSI?")
                 .setMessage(msg.toString())
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Запустить", (d, w) -> launchSession())
@@ -476,6 +504,9 @@ public class MainActivity extends Activity {
     }
 
     private void launchSession() {
+        if (busy()) return;
+        changingSession = true;
+        updateButtons();
         final int secs = autoReturnSeconds();
         final boolean wipe = checkWipe.isChecked();
         getPreferences().edit()
@@ -491,13 +522,13 @@ public class MainActivity extends Activity {
             try {
                 Pipeline.syncPayload(MainActivity.this);
             } catch (Exception e) {
-                ui.post(() -> toast("Не удалось обновить скрипты: " + e.getMessage()));
+                ui.post(() -> sessionLaunchResult("Не удалось обновить скрипты: " + e.getMessage()));
                 return;
             }
             if (wipe) {
                 RootShell.Result wr = RootShell.run("sh " + Pipeline.STAGE + "/apk_wipe_data.sh", 120);
                 if (wr.code != 0) {
-                    ui.post(() -> toast("Сброс данных не удался"));
+                    ui.post(() -> sessionLaunchResult("Сброс данных не удался"));
                     return;
                 }
             }
@@ -507,12 +538,18 @@ public class MainActivity extends Activity {
             RootShell.Result r = RootShell.run(cmd, 25);
             ui.post(() -> {
                 if (r.code == 0) {
-                    toast("Сессия запускается. Экран скоро переключится.");
+                    sessionLaunchResult("Сессия запускается. Экран скоро переключится.");
                 } else {
-                    toast("Не удалось запустить: " + r.all());
+                    sessionLaunchResult("Не удалось запустить: " + r.all());
                 }
             });
         });
+    }
+
+    private void sessionLaunchResult(String message) {
+        changingSession = false;
+        toast(message);
+        refreshStatus();
     }
 
     private void doReturn() {

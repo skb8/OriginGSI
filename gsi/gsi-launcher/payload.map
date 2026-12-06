@@ -11,12 +11,10 @@ usb_keeper.sh|scripts/usb_keeper.sh|755
 volpanic.sh|scripts/volpanic.sh|755
 health_watchdog.sh|scripts/health_watchdog.sh|755
 apk_install_payload.sh|scripts/apk_install_payload.sh|755
-apk_extract_gsi.sh|scripts/apk_extract_gsi.sh|755
+apk_import_gsi.sh|scripts/apk_import_gsi.sh|755
 apk_status.sh|scripts/apk_status.sh|755
 apk_wipe_data.sh|scripts/apk_wipe_data.sh|755
 framework_patched.jar|payload/framework_patched.jar|644
 libsensorservice_patched.so|payload/libsensorservice_patched.so|644
 zygote_exec|payload/zygote_exec|755
 drop_uid|payload/drop_uid|755
-7zz|7zz|755
-lib/libc++_shared.so|lib/libc++_shared.so|644

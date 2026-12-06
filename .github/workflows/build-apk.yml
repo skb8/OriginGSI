@@ -1,0 +1,39 @@
+name: Build APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-34" "build-tools;35.0.0"
+
+      - name: Build and verify APK
+        run: SDK="$ANDROID_HOME" ./gsi/gsi-launcher/build_apk.sh
+
+      - name: Upload APK and SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: OriginGSI-APK
+          path: |
+            gsi/gsi-launcher/dist/z9-gsi-launcher.apk
+            gsi/gsi-launcher/dist/z9-gsi-launcher.apk.sha256
+          if-no-files-found: error
+          compression-level: 0

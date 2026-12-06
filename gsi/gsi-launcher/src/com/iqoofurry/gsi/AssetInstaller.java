@@ -2,6 +2,7 @@ package com.iqoofurry.gsi;
 
 import android.content.Context;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -13,14 +14,22 @@ public final class AssetInstaller {
 
     /** payload.list: dest|asset|sha256|mode — генерируется build_apk.sh. */
     public static void extractAll(Context context, ProgressSink sink) throws Exception {
-        String list = GsiInfo.readAsset(context, "payload.list");
+        byte[] manifest;
+        try (InputStream in = context.getAssets().open("payload.list");
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            manifest = out.toByteArray();
+        }
+        String list = new String(manifest, "UTF-8");
         File cache = context.getCacheDir();
 
         // payload.list нужен root-скрипту установки, который запускается из
         // кэша приложения. Сам он в списке файлов не перечислен.
         File listFile = new File(cache, "payload.list");
         try (FileOutputStream os = new FileOutputStream(listFile)) {
-            os.write(list.getBytes("UTF-8"));
+            os.write(manifest);
             os.flush();
         }
 

@@ -12,8 +12,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
 
-SDK="${SDK:-$HERE/../tools/sdk}"
-BT="$SDK/build-tools/34.0.0"
+SDK="${SDK:-${ANDROID_HOME:-$HERE/../tools/sdk}}"
+BT="$SDK/build-tools/35.0.0"
 PLATFORM="$SDK/platforms/android-34/android.jar"
 
 command -v sha256sum >/dev/null || { echo "нет sha256sum"; exit 1; }
@@ -22,17 +22,8 @@ command -v zip >/dev/null || { echo "нет zip"; exit 1; }
 [ -x "$BT/aapt2" ] || { echo "нет aapt2: $BT/aapt2"; exit 1; }
 [ -f "$PLATFORM" ] || { echo "нет android.jar: $PLATFORM"; exit 1; }
 
-# ---------------------------------------------------------------- pins
-GSI_VERSION="20260524"
-GSI_URL="https://downloads.sourceforge.net/project/misterztr-gsi/LineageOS/Android%2016/LineageOS-23.2-20260524-VANILLA-EXT4-GSI.7z?use_mirror=autoselect"
-ARCHIVE_SHA="4eba20225472917923c4ba6f2367ba99babcd4c847b03ddd97c315745c54c2da"
-ARCHIVE_SIZE="922022276"
-IMAGE_NAME="LineageOS-23.2-20260524-VANILLA-EXT4-GSI.img"
-IMAGE_SHA="7b9ba62e8b48b6e40432be949ae0858a8971175c79502550e74691222d3889ff"
-IMAGE_SIZE="2733260800"
-
 # ---------------------------------------------------------------- payload
-echo "=== payload.list / gsi.json ==="
+echo "=== payload.list ==="
 : > assets/payload.list
 while IFS='|' read -r dest asset mode; do
     [ -n "${dest:-}" ] || continue
@@ -41,18 +32,6 @@ while IFS='|' read -r dest asset mode; do
     sha=$(sha256sum "assets/$asset" | cut -d' ' -f1)
     printf '%s|%s|%s|%s\n' "$dest" "$asset" "$sha" "$mode" >> assets/payload.list
 done < payload.map
-
-cat > assets/gsi.json <<EOF
-{
-  "version": "$GSI_VERSION",
-  "url": "$GSI_URL",
-  "archive_sha256": "$ARCHIVE_SHA",
-  "archive_size": $ARCHIVE_SIZE,
-  "image_name": "$IMAGE_NAME",
-  "image_sha256": "$IMAGE_SHA",
-  "image_size": $IMAGE_SIZE
-}
-EOF
 
 # ---------------------------------------------------------------- build dir
 rm -rf build
@@ -72,8 +51,6 @@ echo "=== aapt2 link ==="
     --java build/gen \
     --min-sdk-version 26 \
     --target-sdk-version 34 \
-    --version-code 20 \
-    --version-name 1.7.3 \
     build/res.zip
 
 echo "=== javac ==="
@@ -113,6 +90,7 @@ fi
 echo
 echo "=== ГОТОВО ==="
 ls -lh dist/z9-gsi-launcher.apk
-sha256sum dist/z9-gsi-launcher.apk
+(cd dist && sha256sum z9-gsi-launcher.apk > z9-gsi-launcher.apk.sha256)
+cat dist/z9-gsi-launcher.apk.sha256
 echo "payload файлов: $(wc -l < assets/payload.list)"
 echo "APK: $HERE/dist/z9-gsi-launcher.apk"

@@ -7,7 +7,9 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
 
 /** Foreground-сервис: подготовка GSI переживает уход приложения с экрана. */
@@ -39,24 +41,27 @@ public class PipelineService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent != null ? intent.getAction() : null;
-        if (ACTION_PREPARE.equals(action)) {
-            startForeground(NOTIF_ID, buildNotification(this, "Подготовка GSI…", 0));
-            new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        Pipeline.runPrepare(PipelineService.this);
-                    } finally {
-                        updateNotification();
-                        stopForeground(true);
-                        stopSelf();
-                    }
-                }
-            }, "gsi-prepare").start();
-        } else {
+        if (Pipeline.running) return START_NOT_STICKY;
+        Uri uri = intent != null ? intent.getData() : null;
+        if (uri == null || !ACTION_PREPARE.equals(intent.getAction())) {
             stopSelf();
+            return START_NOT_STICKY;
         }
+
+        startForeground(NOTIF_ID, buildNotification(this, "Подготовка GSI…", -1));
+        Pipeline.beginPrepare();
+        Handler main = new Handler(getMainLooper());
+        new Thread(() -> {
+            try {
+                Pipeline.runPrepare(this, uri);
+            } finally {
+                main.post(() -> {
+                    Pipeline.finishPrepare();
+                    stopForeground(true);
+                    stopSelf();
+                });
+            }
+        }, "gsi-prepare").start();
         return START_NOT_STICKY;
     }
 
@@ -83,16 +88,13 @@ public class PipelineService extends Service {
         }
         b.setContentTitle(c.getString(R.string.notif_title))
                 .setContentText(text)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentIntent(pi)
                 .setOngoing(Pipeline.running)
                 .setOnlyAlertOnce(true);
         if (percent >= 0) b.setProgress(100, percent, false);
         else b.setProgress(0, 0, true);
 
-        if (Build.VERSION.SDK_INT >= 31 && Pipeline.running) {
-            // setForegroundServiceBehavior доступен с API 31; не критично.
-        }
         return b.build();
     }
 
