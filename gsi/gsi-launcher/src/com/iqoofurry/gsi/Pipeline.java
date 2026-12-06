@@ -185,12 +185,7 @@ public final class Pipeline {
         changed();
     }
 
-    /**
-     * Обновить скрипты в stage из текущего APK. Вызывается перед каждым
-     * запуском сессии: после обновления APK кнопка «Запустить» раньше
-     * использовала старые скрипты из stage (например, fp_guard из 1.6.2,
-     * который гасил fingerprint HAL и приводил к чёрному экрану).
-     */
+    /** Устанавливает скрипты и payload перед импортом образа. */
     public static void syncPayload(Context context) throws Exception {
         AssetInstaller.extractAll(context, null);
         String cacheDir = context.getCacheDir().getAbsolutePath();
@@ -200,6 +195,15 @@ public final class Pipeline {
         if (inst.code != 0 || !inst.all().contains("INSTALL_OK")) {
             throw new Exception("обновление скриптов не удалось (код " + inst.code + ")");
         }
+    }
+
+    static RootShell.Result launchSession(Context context, int seconds, boolean wipe,
+                                          String expectedSha) throws Exception {
+        AssetInstaller.extractAll(context, null);
+        String cacheDir = context.getCacheDir().getAbsolutePath();
+        String script = cacheDir + "/scripts/apk_launch.sh";
+        return RootShell.run("sh " + q(script) + " " + q(cacheDir) + " " + seconds + " "
+                + (wipe ? "1" : "0") + " " + q(expectedSha), 900);
     }
 
     static String formatSize(long bytes) {

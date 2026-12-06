@@ -7,6 +7,7 @@ IMAGE="$STAGE/system.raw"
 MARKER="$STAGE/.image_verified"
 PROFILES="$STAGE/image_profiles.list"
 MODE="${1:-status}"
+EXPECTED_SHA="${2:-}"
 
 fingerprint() {
     TZ=UTC stat -c 'local:%i:%s:%y:%z' "$IMAGE" 2>/dev/null
@@ -40,14 +41,22 @@ if { [ "$MODE" = launch ] || [ "$MODE" = wipe ]; } && [ -z "$hash" ]; then
     mv -f "$pending" "$MARKER"
 fi
 
+if [ "$MODE" = launch ] && [ -n "$EXPECTED_SHA" ] && [ "$hash" != "$EXPECTED_SHA" ]; then
+    echo "После обновления stage обнаружен другой образ." >&2
+    echo "SHA-256 в карточке: $EXPECTED_SHA" >&2
+    echo "SHA-256 в stage: $hash" >&2
+    exit 3
+fi
+
 profile=
 label=
-if [ -n "$hash" ] && [ -f "$PROFILES" ]; then
-    entry=$(awk -F '|' -v hash="$hash" '$1 == hash { print $2 "|" $3; exit }' "$PROFILES")
-    if [ -n "$entry" ]; then
-        profile="${entry%%|*}"
-        label="${entry#*|}"
-    fi
+if [ -n "$hash" ] && [ -r "$PROFILES" ]; then
+    while IFS='|' read -r entry_sha entry_profile entry_label entry_mode; do
+        [ "$entry_sha" = "$hash" ] || continue
+        profile="$entry_profile"
+        label="$entry_label"
+        break
+    done < "$PROFILES"
 fi
 
 profile_dir=

@@ -546,51 +546,32 @@ public class MainActivity extends Activity {
                 .putLong("launch_time", System.currentTimeMillis())
                 .apply();
 
+        final String expectedSha = str(status.get("image_sha256"));
         toast("Запуск сессии…");
         executor.execute(() -> {
-            // Сначала синхронизируем скрипты с текущим APK. Иначе после
-            // обновления приложения stage запускал бы старую логику.
             try {
-                Pipeline.syncPayload(MainActivity.this);
-            } catch (Exception e) {
-                ui.post(() -> sessionLaunchResult("Не удалось обновить скрипты: " + e.getMessage()));
-                return;
-            }
-            RootShell.Result profile = RootShell.run(
-                    "sh " + Pipeline.STAGE + "/apk_image_profile.sh launch", 900);
-            if (profile.code != 0) {
-                String details = profile.all().trim();
-                ui.post(() -> {
-                    sessionLaunchResult("Проверка профиля не пройдена");
-                    if (!isFinishing() && !isDestroyed()) {
-                        new AlertDialog.Builder(this)
-                                .setTitle("Не удалось запустить GSI")
-                                .setMessage(details.isEmpty() ? "Проверка профиля не завершилась" : details)
-                                .setPositiveButton("Закрыть", null)
-                                .show();
-                    }
-                });
-                return;
-            }
-            if (wipe) {
-                RootShell.Result wr = RootShell.run("sh " + Pipeline.STAGE + "/apk_wipe_data.sh", 120);
-                if (wr.code != 0) {
-                    ui.post(() -> sessionLaunchResult("Сброс данных не удался"));
-                    return;
-                }
-            }
-            String cmd = "cd " + Pipeline.STAGE
-                    + " && AUTO_RETURN_SEC=" + secs
-                    + " setsid sh start_bg.sh </dev/null >/dev/null 2>&1 &";
-            RootShell.Result r = RootShell.run(cmd, 25);
-            ui.post(() -> {
-                if (r.code == 0) {
-                    sessionLaunchResult("Сессия запускается. Экран скоро переключится.");
+                RootShell.Result result = Pipeline.launchSession(this, secs, wipe, expectedSha);
+                if (result.code == 0 && result.out.contains("LAUNCH_OK:")) {
+                    ui.post(() -> sessionLaunchResult("Сессия запускается. Экран скоро переключится."));
                 } else {
-                    sessionLaunchResult("Не удалось запустить: " + r.all());
+                    ui.post(() -> showLaunchError(result.all().trim()));
                 }
-            });
+            } catch (Exception e) {
+                ui.post(() -> showLaunchError(e.getMessage()));
+            }
         });
+    }
+
+    private void showLaunchError(String details) {
+        sessionLaunchResult("Не удалось запустить GSI");
+        if (!isFinishing() && !isDestroyed()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Не удалось запустить GSI")
+                    .setMessage(details == null || details.isEmpty()
+                            ? "Проверка профиля не завершилась" : details)
+                    .setPositiveButton("Закрыть", null)
+                    .show();
+        }
     }
 
     private void sessionLaunchResult(String message) {

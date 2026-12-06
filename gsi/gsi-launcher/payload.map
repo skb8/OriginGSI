@@ -13,6 +13,7 @@ usb_keeper.sh|scripts/usb_keeper.sh|755
 volpanic.sh|scripts/volpanic.sh|755
 health_watchdog.sh|scripts/health_watchdog.sh|755
 apk_install_payload.sh|scripts/apk_install_payload.sh|755
+apk_launch.sh|scripts/apk_launch.sh|755
 apk_import_gsi.sh|scripts/apk_import_gsi.sh|755
 apk_status.sh|scripts/apk_status.sh|755
 apk_image_profile.sh|scripts/apk_image_profile.sh|755
