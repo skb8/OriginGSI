@@ -22,9 +22,14 @@ mv -f "$SRC" "$PART"
 chown 0:0 "$PART"
 chmod 600 "$PART"
 chcon u:object_r:apex_data_file:s0 "$PART" 2>/dev/null || true
+echo "Вычисление SHA-256 образа"
+SUM=$(sha256sum "$PART")
+HASH="${SUM%% *}"
 # APEX-кэш берётся из образа и должен быть пересобран при замене.
 rm -f "$STAGE"/payload_*.img "$STAGE/temp_payload.apex"
-stat -c 'local:%i:%s:%Y' "$PART" > "$PENDING"
 mv -f "$PART" "$STAGE/system.raw"
+STAMP=$(TZ=UTC stat -c 'local:%i:%s:%y:%z' "$STAGE/system.raw")
+printf '%s|%s\n' "$STAMP" "$HASH" > "$PENDING"
 mv -f "$PENDING" "$MARKER"
+echo "SHA-256: $HASH"
 echo "IMPORT_OK"

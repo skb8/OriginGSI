@@ -19,6 +19,7 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -54,6 +55,7 @@ public class MainActivity extends Activity {
     private CheckBox checkWipe;
 
     private final Map<String, String> status = new HashMap<>();
+    private Map<String, GsiInfo> profiles;
     private boolean refreshing = false;
     private boolean refreshAgain = false;
     private int pendingImport = -1;
@@ -95,6 +97,12 @@ public class MainActivity extends Activity {
         btnLog = findViewById(R.id.btn_refresh_log);
         spinner = findViewById(R.id.spinner_autorot);
         checkWipe = findViewById(R.id.check_wipe);
+
+        try {
+            profiles = GsiInfo.loadProfiles(getAssets().open("image_profiles.list"));
+        } catch (IOException e) {
+            toast("Не удалось прочитать список профилей: " + e.getMessage());
+        }
 
         setupSpinner();
         setupButtons();
@@ -225,7 +233,7 @@ public class MainActivity extends Activity {
         Map<String, String> m = new HashMap<>();
         RootShell.Result r = RootShell.run("sh " + Pipeline.STAGE + "/apk_status.sh", 30);
         if (r.code == 0 && r.all().contains("root=")) {
-            for (String line : r.all().split("\n")) {
+            for (String line : r.out.split("\n")) {
                 int i = line.indexOf('=');
                 if (i > 0) m.put(line.substring(0, i).trim(), line.substring(i + 1).trim());
             }
@@ -242,11 +250,16 @@ public class MainActivity extends Activity {
                 if (p.length >= 4 && p[3].matches("\\d+")) freeKb = Long.parseLong(p[3]);
             }
             m.put("free_kb", String.valueOf(freeKb));
-            m.put("image_present", "0");
-            m.put("image_size", "0");
-            m.put("image_verified", "");
+            String imageSize = "0";
+            if ("0".equals(m.get("root"))) {
+                RootShell.Result image = RootShell.run("stat -c%s " + Pipeline.STAGE + "/system.raw", 15);
+                if (image.code == 0) imageSize = image.out.trim();
+            }
+            m.put("image_present", num(imageSize) > 0 ? "1" : "0");
+            m.put("image_size", imageSize);
             m.put("host_ui", "1");
         }
+        if (profiles != null) GsiInfo.updateProfile(m, profiles);
         return m;
     }
 
@@ -256,7 +269,7 @@ public class MainActivity extends Activity {
         long freeKb = num(status.get("free_kb"));
         long imageSize = num(status.get("image_size"));
         boolean imagePresent = "1".equals(status.get("image_present"));
-        boolean imageOk = GsiInfo.isReady(status);
+        boolean imageOk = GsiInfo.hasImage(status);
 
         if (root) {
             sysStatus.setText("Root: есть");
@@ -268,11 +281,19 @@ public class MainActivity extends Activity {
         String free = freeKb > 0 ? Pipeline.formatSize(freeKb * 1024L) : "?";
         sysDetail.setText(arch + " • свободно " + free + " в /data");
 
-        if (imageOk) {
-            imgStatus.setText("Образ готов к запуску");
+        String profile = str(status.get("image_profile"));
+        if ("unsupported".equals(profile)) {
+            imgStatus.setText("Для образа нет профиля запуска");
+            setColor(imgStatus, R.color.warn);
+        } else if ("supported".equals(profile)) {
+            imgStatus.setText("1".equals(status.get("image_experimental"))
+                    ? "Пробный профиль XGSI" : "Образ готов к запуску");
             setColor(imgStatus, R.color.ok);
+        } else if (imageOk) {
+            imgStatus.setText("SHA-256 будет проверен перед запуском");
+            setColor(imgStatus, R.color.warn);
         } else if (imagePresent) {
-            imgStatus.setText(imageSize > 0 ? "Образ требует повторного импорта" : "Образ повреждён");
+            imgStatus.setText("Образ повреждён");
             setColor(imgStatus, R.color.warn);
         } else {
             imgStatus.setText("Образ не выбран");
@@ -281,6 +302,12 @@ public class MainActivity extends Activity {
         StringBuilder d = new StringBuilder();
         if (imageSize > 0) d.append("Размер: ").append(Pipeline.formatSize(imageSize));
         else d.append("Выберите системный .img с файловой системой ext4.");
+        String profileName = str(status.get("image_profile_name"));
+        if (!profileName.isEmpty()) d.append("\nСборка: ").append(profileName);
+        if ("unsupported".equals(profile)) {
+            String hash = str(status.get("image_sha256"));
+            if (!hash.isEmpty()) d.append("\nSHA-256 образа: ").append(hash);
+        }
         long userdataUsedKb = num(status.get("userdata_used_kb"));
         if ("1".equals(str(status.get("userdata_present")))) {
             d.append("\nГостевые данные: ")
@@ -350,7 +377,8 @@ public class MainActivity extends Activity {
         boolean root = "0".equals(status.get("root"));
         btnPrepare.setEnabled(idle && root);
         btnDelete.setEnabled(idle && root && "1".equals(status.get("image_present")));
-        btnStart.setEnabled(idle && root && GsiInfo.isReady(status));
+        btnStart.setEnabled(idle && root && GsiInfo.hasImage(status)
+                && !"unsupported".equals(status.get("image_profile")));
     }
 
     private void pickImage() {
@@ -459,7 +487,7 @@ public class MainActivity extends Activity {
             toast("Нет root");
             return;
         }
-        if (!GsiInfo.isReady(status)) {
+        if (!GsiInfo.hasImage(status)) {
             toast("Сначала импортируйте образ");
             return;
         }
@@ -481,6 +509,9 @@ public class MainActivity extends Activity {
         msg.append("✓ Root\n✓ Образ подготовлен\n");
         msg.append(battery > 0 ? "✓ Заряд " + battery + "%" : "• Заряд неизвестен");
         msg.append("\n• Свободно ").append(freeKb > 0 ? Pipeline.formatSize(freeKb * 1024L) : "?");
+        if ("1".equals(status.get("image_experimental"))) {
+            msg.append("\n\nПробный профиль XGSI. Загрузка на iQOO ещё не подтверждена.");
+        }
         msg.append("\n\nЭкран перейдёт в гостевую систему, приложение закроется.");
         msg.append("\nВыход: Vol Up + Vol Down 2 секунды.");
         if (autoReturnSeconds() == 0) {
@@ -523,6 +554,22 @@ public class MainActivity extends Activity {
                 Pipeline.syncPayload(MainActivity.this);
             } catch (Exception e) {
                 ui.post(() -> sessionLaunchResult("Не удалось обновить скрипты: " + e.getMessage()));
+                return;
+            }
+            RootShell.Result profile = RootShell.run(
+                    "sh " + Pipeline.STAGE + "/apk_image_profile.sh launch", 900);
+            if (profile.code != 0) {
+                String details = profile.all().trim();
+                ui.post(() -> {
+                    sessionLaunchResult("Проверка профиля не пройдена");
+                    if (!isFinishing() && !isDestroyed()) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("Не удалось запустить GSI")
+                                .setMessage(details.isEmpty() ? "Проверка профиля не завершилась" : details)
+                                .setPositiveButton("Закрыть", null)
+                                .show();
+                    }
+                });
                 return;
             }
             if (wipe) {

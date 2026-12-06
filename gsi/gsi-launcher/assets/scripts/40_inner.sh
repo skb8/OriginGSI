@@ -11,7 +11,7 @@
 # БЕЗОПАСНОСТЬ: все guest-записи идут в guest /data = loop-ext4 userdata.img
 # (см. 20_prepare.sh); host /data не затрагивается.
 # =====================================================================
-BB=$(which busybox 2>/dev/null)
+[ -x "${BB:-}" ] || BB=$(which busybox 2>/dev/null)
 [ -x "$BB" ] || BB=/system/xbin/busybox   # подготовлен 20_prepare.sh (tmpfs)
 [ -x "$BB" ] || BB=/system/bin/busybox
 
@@ -28,6 +28,27 @@ export PATH=/system/bin:/system/xbin
 # После pivot старый $BB (/data/adb/...) не существует — перевычисляем.
 BB=$(which busybox 2>/dev/null || true)
 [ -x "$BB" ] || BB=/system/xbin/busybox
+if [ -s /data/origing-si/guest_sdk ]; then BB=/data/origing-si/busybox; fi
+
+if [ -s /data/origing-si/guest_sdk ]; then
+    # The XGSI launcher needs guest-owned Zygote sockets. Never create them
+    # in an inherited host directory even if the mount command reports success.
+    $BB mount --make-rprivate /dev || exit 1
+    $BB mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /dev/socket || exit 1
+    $BB awk '
+        $5 == "/dev/socket" { private_tmpfs = ($7 == "-" && $8 == "tmpfs") }
+        END { exit !private_tmpfs }
+    ' /proc/self/mountinfo || { echo "FATAL: tmpfs гостевых сокетов не подтверждён"; exit 1; }
+
+    for s in logdw logd property_service netd mdns; do
+        [ -S "/postinstall/dev/socket/$s" ] || continue
+        : > "/dev/socket/$s"
+        $BB mount --bind "/postinstall/dev/socket/$s" "/dev/socket/$s" || exit 1
+    done
+
+    $BB mount --make-rprivate /postinstall || exit 1
+    $BB umount -l /postinstall || exit 1
+fi
 
 echo "[Pivoted Root] /data_mirror для гостевого зигота-изолирования..."
 # [БЕЗОПАСНО] всё внутри guest /data (staged)
@@ -223,10 +244,13 @@ else
     /system/bin/sh /data/local/tmp/app_storage_loop.sh < /dev/null > /dev/null 2>&1 &
 fi
 
+echo "[Pivoted Root] Launching guest Zygote & SystemServer..."
+if [ -s /data/origing-si/guest_sdk ]; then
+    # The environment-based launcher validates its private socket mount
+    # and refuses to replace an already existing endpoint.
+    exec /system/bin/sh /data/origing-si/guest_classpath.sh "$(cat /data/origing-si/guest_sdk)" /data/zygote_exec
+fi
 echo "[Pivoted Root] Cleaning stale zygote sockets..."
-# [БЕЗОПАСНО] host zygote уже остановлен (30_takeover.sh), socket-файлы stale;
-# init host пересоздаст их при перезапуске сервиса.
+# Legacy launcher expects these sockets to be removed after host shutdown.
 rm -f /dev/socket/zygote /dev/socket/usap_pool_primary 2>/dev/null || true
-
-echo "[Pivoted Root] Launching LineageOS Zygote & SystemServer via zygote_exec..."
 exec /data/zygote_exec

@@ -6,12 +6,15 @@
 # =====================================================================
 STAGE="/data/local/tmp/z9_stage"
 ROOTFS="$STAGE/rootfs"
-USERDATA="$STAGE/userdata.img"
 BB=$(which busybox 2>/dev/null || echo "/data/adb/ksu/bin/busybox")
 [ -x "$BB" ] || BB=$(find /data/adb /system -name busybox -type f 2>/dev/null | head -n 1)
 [ "$STAGE" = "/data/local/tmp/z9_stage" ] || { echo "FATAL: STAGE"; exit 2; }
 [ "$(id -u)" = "0" ] || { echo "FATAL: нужен root"; exit 3; }
 [ -d "$STAGE" ] || { echo "FATAL: нет stage"; exit 4; }
+USERDATA_NAME=$(sh "$STAGE/apk_image_profile.sh" wipe) || exit 4
+case "$USERDATA_NAME" in userdata|userdata-xgsi) ;; *) exit 4 ;; esac
+USERDATA="$STAGE/$USERDATA_NAME.img"
+DIRTY="$STAGE/${USERDATA_NAME}_dirty"
 
 # Если образ ещё смонтирован (аварийный выход), сначала отцепляем его.
 if [ -x "$BB" ]; then
@@ -26,5 +29,5 @@ else
     done
 fi
 
-rm -f "$USERDATA" "$STAGE/userdata_dirty" || { echo "FATAL: rm userdata.img"; exit 5; }
+rm -f "$USERDATA" "$DIRTY" || { echo "FATAL: rm userdata.img"; exit 5; }
 echo "WIPE_OK"

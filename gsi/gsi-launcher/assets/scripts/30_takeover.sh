@@ -13,6 +13,7 @@
 # =====================================================================
 STAGE="/data/local/tmp/z9_stage"
 ROOTFS="$STAGE/rootfs"
+PATCH_DIR=$(sh "$STAGE/apk_image_profile.sh" launch) || exit 1
 BB=$(which busybox 2>/dev/null || echo "/data/adb/ksu/bin/busybox")
 [ -x "$BB" ] || BB=$(find /data/adb /system -name busybox -type f 2>/dev/null | head -n 1)
 RP=$(which resetprop 2>/dev/null)
@@ -190,8 +191,8 @@ if [ ! -f "$STAGE/system.raw" ]; then
     echo "ERROR: $STAGE/system.raw not found! Залейте через 00_push.sh"
     exit 1
 fi
-if [ ! -f "$STAGE/zygote_exec" ]; then
-    echo "ERROR: $STAGE/zygote_exec not found!"
+if [ ! -f "$PATCH_DIR/zygote_exec" ]; then
+    echo "ERROR: $PATCH_DIR/zygote_exec not found!"
     exit 1
 fi
 [ -f /system/bin/setsid ] || true
@@ -228,6 +229,15 @@ if [ $PREP_RET -ne 0 ]; then
     exit 1
 fi
 
+if [ -s "$PATCH_DIR/guest_sdk" ]; then
+    # Verify the guest's classpaths before host Zygote and UI are stopped.
+    /system/bin/chroot "$ROOTFS" /system/bin/sh /data/origing-si/guest_classpath.sh \
+        "$(cat "$PATCH_DIR/guest_sdk")" /data/zygote_exec --check-classpath || {
+        echo "ERROR: XGSI classpath preflight failed"
+        exit 1
+    }
+fi
+
 # --- TEST LINK MODE -----------------------------------------------------------
 # Файл-флаг $STAGE/data/test_link_only: НЕ глушим host UI, только проверяем,
 # линковку/preload и старт зиготы ЭТОГО GSI.
@@ -248,9 +258,12 @@ cd "$ROOTFS" || exit 1
 # usap_pool_primary). В своём mnt-ns — host /dev/socket не затрагивается.
 $BB umount -l dev/socket 2>/dev/null || true
 $BB mount -t tmpfs -o mode=0755 tmpfs dev/socket || { echo "FATAL: tmpfs dev/socket"; exit 1; }
-# Пробрасываем host-сокеты, нужные гостю (logd — чтобы видеть логи гостя в
-# host logcat; property_service/netd/installd/vold — ранние зависимости SS).
-for s in logdw logd property_service netd installd vold mdns netd; do
+# В XGSI framework использует заглушки хранилища, поэтому сокеты
+# installd и vold хоста не пробрасываем.
+for s in logdw logd property_service netd mdns installd vold; do
+    case "$s" in
+        installd|vold) [ ! -s data/origing-si/guest_sdk ] || continue ;;
+    esac
     [ -e "/dev/socket/$s" ] || continue
     : > "dev/socket/$s"
     $BB mount --bind "/dev/socket/$s" "dev/socket/$s" 2>/dev/null || true
@@ -258,7 +271,12 @@ done
 # zygote_exec сам выставляет ANDROID_SOCKET_* и делает exec app_process64 с
 # --zygote --start-system-server. stderr он пишет в /data/zygote_stderr.log.
 rm -f data/zygote_stderr.log
-setsid chroot . /system/bin/sh -c 'exec /data/zygote_exec' &
+setsid chroot . /system/bin/sh -c '
+    if [ -s /data/origing-si/guest_sdk ]; then
+        exec /system/bin/sh /data/origing-si/guest_classpath.sh "$(cat /data/origing-si/guest_sdk)" /data/zygote_exec
+    fi
+    exec /data/zygote_exec
+' &
 P=$!
 sleep 240
 kill -9 -"$P" 2>/dev/null || kill -9 "$P" 2>/dev/null
@@ -489,7 +507,7 @@ $SETSID $BB sh -c "sleep 20; sh '$STAGE/data/diag.sh' > '$STAGE/data/diag_20s.lo
 echo "=== [3/3] Launching container inner ==="
 cp -f "$STAGE/40_inner.sh" "$STAGE/data/master_inner.sh"
 chmod 755 "$STAGE/data/master_inner.sh"
-cp -f "$STAGE/zygote_exec" "$ROOTFS/data/zygote_exec"
+cp -f "$PATCH_DIR/zygote_exec" "$ROOTFS/data/zygote_exec"
 chmod 755 "$ROOTFS/data/zygote_exec"
 
 # ВАЖНО: НЕ ставить setsid перед unshare! Внутри контейнера процесс станет

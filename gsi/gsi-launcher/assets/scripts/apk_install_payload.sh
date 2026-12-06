@@ -26,7 +26,7 @@ while IFS='|' read -r dest src sha mode; do
     ddir=$(dirname "$STAGE/$dest")
     mkdir -p "$ddir" || exit 8
     cp -f "$SRC/$src" "$STAGE/$dest" || { echo "FATAL: cp $dest"; exit 9; }
-    chmod "$mode" "$STAGE/$dest" 2>/dev/null || chmod 644 "$STAGE/$dest" 2>/dev/null || true
+    chmod "$mode" "$STAGE/$dest" || { echo "FATAL: chmod $dest"; exit 11; }
 
     got=$(sha256sum "$STAGE/$dest" 2>/dev/null | cut -d' ' -f1)
     if [ "$got" != "$sha" ]; then

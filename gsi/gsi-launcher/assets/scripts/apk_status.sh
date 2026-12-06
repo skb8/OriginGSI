@@ -15,16 +15,27 @@ echo "host_ui=$(pidof surfaceflinger >/dev/null 2>&1 && echo 1 || echo 0)"
 echo "stage=$([ -d "$STAGE" ] && echo 1 || echo 0)"
 echo "image_present=$([ -f "$STAGE/system.raw" ] && echo 1 || echo 0)"
 echo "image_size=$(stat -c%s "$STAGE/system.raw" 2>/dev/null)"
-MARKER=$(cat "$STAGE/.image_verified" 2>/dev/null | tr -d ' \r')
-if [ -n "$MARKER" ] && [ "$MARKER" = "$(stat -c 'local:%i:%s:%Y' "$STAGE/system.raw" 2>/dev/null)" ]; then
-    echo "image_ready=1"
+PROFILE_STATUS=$(sh "$STAGE/apk_image_profile.sh" status 2>/dev/null)
+if [ -n "$PROFILE_STATUS" ]; then
+    printf '%s\n' "$PROFILE_STATUS"
 else
-    echo "image_verified=$MARKER"
+    MARKER=$(cat "$STAGE/.image_verified" 2>/dev/null | tr -d ' \r')
+    case "$MARKER" in
+        local:*)
+            # Маркер от предыдущей версии или изменившийся inode. Хеш
+            # будет пересчитан перед запуском и до сброса гостевых данных.
+            if [ -s "$STAGE/system.raw" ]; then echo "image_ready=1"; fi
+            ;;
+        *) echo "image_verified=$MARKER" ;;
+    esac
 fi
-echo "userdata_present=$([ -f "$STAGE/userdata.img" ] && echo 1 || echo 0)"
-echo "userdata_size=$(stat -c%s "$STAGE/userdata.img" 2>/dev/null)"
-echo "userdata_used_kb=$(du -k "$STAGE/userdata.img" 2>/dev/null | awk '{print $1}')"
-echo "userdata_dirty=$([ -f "$STAGE/userdata_dirty" ] && echo 1 || echo 0)"
+USERDATA_NAME=$(sh "$STAGE/apk_image_profile.sh" userdata 2>/dev/null)
+case "$USERDATA_NAME" in userdata|userdata-xgsi) ;; *) USERDATA_NAME=userdata ;; esac
+USERDATA="$STAGE/$USERDATA_NAME.img"
+echo "userdata_present=$([ -f "$USERDATA" ] && echo 1 || echo 0)"
+echo "userdata_size=$(stat -c%s "$USERDATA" 2>/dev/null)"
+echo "userdata_used_kb=$(du -k "$USERDATA" 2>/dev/null | awk '{print $1}')"
+echo "userdata_dirty=$([ -f "$STAGE/${USERDATA_NAME}_dirty" ] && echo 1 || echo 0)"
 echo "session_start=$(cat "$STAGE/data/session_start" 2>/dev/null | tr -d ' \r')"
 echo "session_end=$(cat "$STAGE/data/session_end" 2>/dev/null | tr -d ' \r')"
 echo "session_reason=$(cat "$STAGE/data/session_reason" 2>/dev/null | tr -d '\r\n')"

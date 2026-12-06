@@ -19,17 +19,22 @@
 STAGE="/data/local/tmp/z9_stage"
 ROOTFS="$STAGE/rootfs"
 # Гостевая /data — отдельный sparse ext4-образ (1.7.0+).
-USERDATA="$STAGE/userdata.img"
 USERDATA_BYTES="${USERDATA_BYTES:-17179869184}"   # 16 GiB
 BB=$(which busybox 2>/dev/null || echo "/data/adb/ksu/bin/busybox")
 [ -x "$BB" ] || BB=$(find /data/adb /system -name busybox -type f 2>/dev/null | head -n 1)
 [ -x "$BB" ] || { echo "FATAL: busybox не найден"; exit 1; }
 
 [ "$(id -u)" = 0 ] || { echo "FATAL: нужен root"; exit 1; }
+PATCH_DIR=$(sh "$STAGE/apk_image_profile.sh" launch) || exit 1
+USERDATA_NAME=userdata
+if [ "${PATCH_DIR##*/}" = xgsi-s948b ]; then USERDATA_NAME=userdata-xgsi; fi
+USERDATA="$STAGE/$USERDATA_NAME.img"
+DIRTY="$STAGE/${USERDATA_NAME}_dirty"
 # Страховка: stage должен быть ровно там, где задумано.
 [ "$STAGE" = "/data/local/tmp/z9_stage" ] || { echo "FATAL: STAGE изменён"; exit 1; }
 # Host-контроль (session_*, pid-файлы, логи) остаётся в $STAGE/data.
-mkdir -p "$STAGE/data" 2>/dev/null || true
+mkdir -p "$STAGE/data" || exit 1
+printf '%s\n' "$USERDATA_NAME" > "$STAGE/data/session_userdata" || exit 1
 
 echo "=== 0. Host leak repair (mount-протечки прошлых сессий) ==="
 # [БЕЗОПАСНО] снимаем ТОЛЬКО mount-ы, чей backing лежит в $STAGE и чья точка
@@ -241,15 +246,20 @@ audit_leak "4b"
 
 echo "=== 4c. Optional GSI patches (если есть в stage) ==="
 # [БЕЗОПАСНО] bind файлов из stage внутрь rootfs — реальный /data не трогаем
-if [ -f "$STAGE/services_patched.jar" ]; then
+if [ -f "$PATCH_DIR/services_patched.jar" ]; then
     $BB umount -l "$ROOTFS/system/framework/services.jar" 2>/dev/null || true
-    $BB mount --bind "$STAGE/services_patched.jar" "$ROOTFS/system/framework/services.jar" \
+    $BB mount --bind "$PATCH_DIR/services_patched.jar" "$ROOTFS/system/framework/services.jar" \
         && echo "Bound services_patched.jar"
 fi
-if [ -f "$STAGE/framework_patched.jar" ]; then
+if [ -f "$PATCH_DIR/framework_patched.jar" ]; then
     $BB umount -l "$ROOTFS/system/framework/framework.jar" 2>/dev/null || true
-    $BB mount --bind "$STAGE/framework_patched.jar" "$ROOTFS/system/framework/framework.jar" \
-        && echo "Bound framework_patched.jar"
+    if $BB mount --bind "$PATCH_DIR/framework_patched.jar" "$ROOTFS/system/framework/framework.jar" &&
+       $BB cmp -s "$PATCH_DIR/framework_patched.jar" "$ROOTFS/system/framework/framework.jar"; then
+        echo "Bound framework_patched.jar"
+    elif [ -s "$PATCH_DIR/guest_sdk" ]; then
+        echo "FATAL: не удалось подключить framework с гостевыми заглушками хранилища"
+        exit 1
+    fi
 fi
 # libsensorservice: host-вендорный sensors HAL объявлен как AIDL V2, а в
 # LineageOS 23 клиент V3. AIDL-union Event.tag у V2 и V3 не совпадает, и
@@ -258,26 +268,26 @@ fi
 # payload у вариантов лежит по одинаковым смещениям, поэтому данные читаются
 # корректно. Без этого патча system_server получает SIGABRT на boot.
 for lib in libaudio_aidl_conversion_common_cpp libaudioclient_aidl_conversion libsensorservice; do
-    if [ -f "$STAGE/${lib}_patched.so" ]; then
+    if [ -f "$PATCH_DIR/${lib}_patched.so" ]; then
         TGT="$ROOTFS/system/lib64/${lib}.so"
-        [ -f "$TGT" ] && { $BB umount -l "$TGT" 2>/dev/null || true; $BB mount --bind "$STAGE/${lib}_patched.so" "$TGT" && echo "Bound ${lib}_patched.so"; }
+        [ -f "$TGT" ] && { $BB umount -l "$TGT" 2>/dev/null || true; $BB mount --bind "$PATCH_DIR/${lib}_patched.so" "$TGT" && echo "Bound ${lib}_patched.so"; }
     fi
 done
-if [ -f "$STAGE/framework-res_patched.apk" ]; then
+if [ -f "$PATCH_DIR/framework-res_patched.apk" ]; then
     $BB umount -l "$ROOTFS/system/framework/framework-res.apk" 2>/dev/null || true
-    $BB mount --bind "$STAGE/framework-res_patched.apk" "$ROOTFS/system/framework/framework-res.apk" \
+    $BB mount --bind "$PATCH_DIR/framework-res_patched.apk" "$ROOTFS/system/framework/framework-res.apk" \
         && echo "Bound framework-res_patched.apk"
 fi
 # Диагностика: patched build.prop (напр. с dalvik.vm.extra-opts=-Xverbose:class)
-if [ -f "$STAGE/build.prop_patched" ]; then
+if [ -f "$PATCH_DIR/build.prop_patched" ]; then
     $BB umount -l "$ROOTFS/system/build.prop" 2>/dev/null || true
-    $BB mount --bind "$STAGE/build.prop_patched" "$ROOTFS/system/build.prop" \
+    $BB mount --bind "$PATCH_DIR/build.prop_patched" "$ROOTFS/system/build.prop" \
         && echo "Bound build.prop_patched"
 fi
 
 echo "=== 6. /system/xbin tmpfs: busybox + su bridge ==="
 # [БЕЗОПАСНО] tmpfs внутри rootfs-поддерева; su копируется read-only
-if ! $BB mount | grep -q "$ROOTFS/system/xbin "; then
+if [ -d "$ROOTFS/system/xbin" ] && ! $BB mount | grep -q "$ROOTFS/system/xbin "; then
     $BB mount -t tmpfs tmpfs "$ROOTFS/system/xbin"
     $BB cp "$BB" "$ROOTFS/system/xbin/busybox" 2>/dev/null && chmod 755 "$ROOTFS/system/xbin/busybox"
     # [БЕЗОПАСНО] чтение host /data/adb (root-менеджер), запись в tmpfs rootfs
@@ -290,6 +300,7 @@ if ! $BB mount | grep -q "$ROOTFS/system/xbin "; then
         echo "WARN: su binary не найден — гостевой su не заработает (не критично)"
     fi
 fi
+
 
 echo "=== 7. Fresh APEX tmpfs ==="
 # НАЙДЕННОЕ НА УСТРОЙСТВЕ: toybox-инструменты зависают, читая /proc/mounts
@@ -317,25 +328,19 @@ echo "=== 8. Direct-mounting GSI APEX payloads ==="
 # ПОВЕРХ GSI-корня — на следующем прогоне glob видит vivo-файлы, GSI-capex
 # теряются, BCP обрезается (nfcservices!), NCDFE. Поэтому ИСТИНА — кэш
 # $STAGE/payload_*.img: сначала монтируем его, glob capex — только для новых.
+# shellcheck source=apex_payload.sh
+. "$STAGE/apex_payload.sh"
 mount_payload_file() {
-    SRC="$1"          # путь к .capex/.apex в GSI
-    TARGET="$2"       # имя модуля, напр. com.android.art
-    # НАЙДЕННОЕ НА УСТРОЙСТВЕ: пустой TARGET → DEST=$ROOTFS/apex/ → payload
-    # монтируется ПОВЕРХ САМОГО rootfs/apex (там же появляется payload_.img).
-    [ -n "$TARGET" ] && [ "$TARGET" != "." ] || return 0
+    local SRC="$1" TARGET="$2" IMG="$3" DEST LOOP vdir minor
+    case "$TARGET" in
+        ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) return 0 ;;
+    esac
     DEST="$ROOTFS/apex/$TARGET"
-    IMG="$STAGE/payload_$(echo "$TARGET" | tr '.' '_').img"
     if [ ! -f "$IMG" ]; then
-        case "$SRC" in
-            *.capex)
-                $BB unzip -p "$SRC" original_apex > "$STAGE/temp_payload.apex" 2>/dev/null
-                $BB unzip -p "$STAGE/temp_payload.apex" apex_payload.img > "$IMG" 2>/dev/null
-                rm -f "$STAGE/temp_payload.apex"
-                ;;
-            *)
-                $BB unzip -p "$SRC" apex_payload.img > "$IMG" 2>/dev/null
-                ;;
-        esac
+        extract_apex_payload "$SRC" "$IMG" || {
+            echo "Не удалось извлечь APEX: $SRC"
+            return 0
+        }
     fi
     [ -s "$IMG" ] || { rm -f "$IMG"; return 0; }
     if $BB mount | grep "$DEST " | grep -q "/dev/block/loop"; then
@@ -375,20 +380,23 @@ for IMG in "$STAGE"/payload_*.img; do
     [ -f "$IMG" ] || continue
     b=$(basename "$IMG" .img)
     case "$b" in
-        payload_*) ;;
-        *) continue ;;
+        payload_apex-*) TARGET="${b#payload_apex-}" ;;
+        *) TARGET=$(echo "${b#payload_}" | tr '_' '.') ;;
     esac
-    TARGET=$(echo "$b" | sed 's/^payload_//' | tr '_' '.')
-    [ -n "$TARGET" ] || { echo "skip stray $IMG (пустой TARGET)"; rm -f "$IMG"; continue; }
-    mount_payload_file "" "$TARGET"
+    [ -n "$TARGET" ] || continue
+    mount_payload_file "" "$TARGET" "$IMG"
 done
-# [2/2] Новые apex'ы из GSI (работает только ДО бинда секции 9; при тени
-# корректные IMG уже в кэше, так что потерь нет)
+# [2/2] Новые APEX берём из GSI, а имя точки монтирования из манифеста.
 for f in "$ROOTFS"/system/apex/*.capex "$ROOTFS"/system/apex/*.apex; do
     [ -f "$f" ] || continue
-    b=$(basename "$f")
-    base="${b%.*}"
-    mount_payload_file "$f" "$base"
+    TARGET=$(apex_module_name "$f") || {
+        echo "Не удалось прочитать имя модуля APEX: $f"
+        continue
+    }
+    IMG="$STAGE/payload_apex-$TARGET.img"
+    legacy="$STAGE/payload_$(echo "$TARGET" | tr '.' '_').img"
+    if [ ! -f "$IMG" ] && [ -f "$legacy" ]; then IMG="$legacy"; fi
+    mount_payload_file "$f" "$TARGET" "$IMG"
 done
 $BB mount --make-rprivate "$ROOTFS" 2>/dev/null || true
 audit_leak "8"
@@ -494,11 +502,11 @@ else
 fi
 
 # --- 5.2 fsck после жёсткого выключения -----------------------------------
-if [ -f "$STAGE/userdata_dirty" ] && [ "$NEED_MKFS" = "0" ]; then
+if [ -f "$DIRTY" ] && [ "$NEED_MKFS" = "0" ]; then
     echo "Найден userdata_dirty -> e2fsck -p"
     $BB mount --bind "$STAGE" "$ROOTFS/data" \
         || { echo "FATAL: bind stage для e2fsck"; exit 1; }
-    /system/bin/chroot "$ROOTFS" /system/bin/e2fsck -p /data/userdata.img
+    /system/bin/chroot "$ROOTFS" /system/bin/e2fsck -p "/data/$USERDATA_NAME.img"
     FSCK_RC=$?
     $BB umount -l "$ROOTFS/data" 2>/dev/null || true
     if [ "$FSCK_RC" -gt 2 ]; then
@@ -514,14 +522,14 @@ if [ "$NEED_MKFS" = "1" ]; then
     $BB mount --bind "$STAGE" "$ROOTFS/data" \
         || { echo "FATAL: bind stage для mke2fs"; exit 1; }
     /system/bin/chroot "$ROOTFS" /system/bin/mke2fs -t ext4 -F -m 0 \
-        -O ^has_journal -E lazy_itable_init=1 /data/userdata.img
+        -O ^has_journal -E lazy_itable_init=1 "/data/$USERDATA_NAME.img"
     MKFS_RC=$?
     $BB umount -l "$ROOTFS/data" 2>/dev/null || true
     if [ "$MKFS_RC" -ne 0 ]; then
         echo "FATAL: mke2fs failed (code $MKFS_RC)"
         exit 1
     fi
-    rm -f "$STAGE/userdata_dirty"
+    rm -f "$DIRTY"
 fi
 
 # --- 5.4 loop-mount образа ------------------------------------------------
@@ -542,7 +550,7 @@ mkdir -p "$ROOTFS/data"
 $BB mount -t ext4 -o rw,noatime "$LOOP" "$ROOTFS/data" \
     || { echo "FATAL: mount userdata.img -> $ROOTFS/data"; exit 1; }
 echo "Guest /data: $LOOP -> $ROOTFS/data (sparse ext4, $USERDATA_BYTES байт)"
-: > "$STAGE/userdata_dirty"
+: > "$DIRTY"
 
 echo "=== 5. Guest /data: sparse ext4 userdata.img ==="
 # [БЕЗОПАСНО] Гостевой /data = loop-ext4 поверх $STAGE/userdata.img.
@@ -555,10 +563,25 @@ if [ -f /data/misc/adb/adb_keys ]; then
     cp -f /data/misc/adb/adb_keys "$ROOTFS/data/misc/adb/adb_keys" 2>/dev/null \
         && echo "Copied host adb_keys into guest /data (read-only source)"
 fi
-if [ -f "$STAGE/zygote_exec" ]; then
-    cp -f "$STAGE/zygote_exec" "$ROOTFS/data/zygote_exec"
+if [ -f "$PATCH_DIR/zygote_exec" ]; then
+    cp -f "$PATCH_DIR/zygote_exec" "$ROOTFS/data/zygote_exec"
     chmod 755 "$ROOTFS/data/zygote_exec"
 fi
+
+if [ -s "$PATCH_DIR/guest_sdk" ]; then
+    # Some vendor GSIs have no /system/xbin in the read-only system image.
+    # This directory lives on the XGSI's separate, root-owned guest userdata.
+    helper_dir="$ROOTFS/data/origing-si"
+    [ ! -L "$helper_dir" ] || exit 1
+    mkdir -p "$helper_dir" || exit 1
+    chown 0:0 "$helper_dir" && chmod 700 "$helper_dir" || exit 1
+    rm -f "$helper_dir/busybox" "$helper_dir/guest_classpath.sh" "$helper_dir/guest_sdk" || exit 1
+    cp "$BB" "$helper_dir/busybox" &&
+        cp "$STAGE/guest_classpath.sh" "$helper_dir/guest_classpath.sh" &&
+        cp "$PATCH_DIR/guest_sdk" "$helper_dir/guest_sdk" &&
+        chmod 755 "$helper_dir/busybox" || exit 1
+fi
+
 # drop_uid: keystore2 должен работать от uid keystore (1017), как его
 # запускает init на обычной системе. В контейнере init нет — сбрасываем
 # права крошечным статическим helper'ом (tools/drop_uid.c).
@@ -959,8 +982,10 @@ fi
 echo "=== 9c. Verify zygote_exec classpaths against this GSI ==="
 # zygote_exec (статический ELF) несёт захардкоженные BOOTCLASSPATH /
 # SYSTEMSERVERCLASSPATH от сборки WeWaffles. Сверяем каждый jar с этим GSI.
-BINSTR=$($BB strings "$STAGE/zygote_exec" 2>/dev/null)
-if [ -n "$BINSTR" ]; then
+BINSTR=$($BB strings "$PATCH_DIR/zygote_exec" 2>/dev/null)
+if [ -s "$PATCH_DIR/guest_sdk" ]; then
+    echo "Classpath будет получен из APEX гостя при запуске"
+elif [ -n "$BINSTR" ]; then
     check_list() {
         list="$1"; label="$2"
         missing=0
