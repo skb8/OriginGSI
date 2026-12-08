@@ -1,3 +1,4 @@
-# SHA-256 распакованного system.raw|каталог профиля или -|название сборки|режим
-7b9ba62e8b48b6e40432be949ae0858a8971175c79502550e74691222d3889ff|lineage-23.2-20260524|LineageOS 23.2 Vanilla EXT4 (2026-05-24)|stable
-1cd493bd43fedaa7932c7d9b6825e90b28752049c9040d1a494f3687c1661a39|xgsi-s948b|Samsung One UI XGSI, Android 17 (S948BXXU6ZZKN)|experimental
+# SHA-256 распакованного system.raw|каталог профиля или -|название сборки|режим|файл гостевых данных без .img
+7b9ba62e8b48b6e40432be949ae0858a8971175c79502550e74691222d3889ff|lineage-23.2-20260524|LineageOS 23.2 Vanilla EXT4 (2026-05-24)|stable|userdata
+1cd493bd43fedaa7932c7d9b6825e90b28752049c9040d1a494f3687c1661a39|xgsi-s948b|Samsung One UI XGSI, Android 17 (S948BXXU6ZZKN)|experimental|userdata-xgsi
+e5a0b0c167e3bcbfda2b184a837ac5549145e24661cc87d36a487dee3fcc7993|evox-12.4-20261201|Evolution X 12.4, Android 17 (2026-12-01)|experimental|userdata-evox

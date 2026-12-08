@@ -12,7 +12,7 @@ BB=$(which busybox 2>/dev/null || echo "/data/adb/ksu/bin/busybox")
 [ "$(id -u)" = "0" ] || { echo "FATAL: нужен root"; exit 3; }
 [ -d "$STAGE" ] || { echo "FATAL: нет stage"; exit 4; }
 USERDATA_NAME=$(sh "$STAGE/apk_image_profile.sh" wipe) || exit 4
-case "$USERDATA_NAME" in userdata|userdata-xgsi) ;; *) exit 4 ;; esac
+case "$USERDATA_NAME" in userdata|userdata-xgsi|userdata-evox) ;; *) exit 4 ;; esac
 USERDATA="$STAGE/$USERDATA_NAME.img"
 DIRTY="$STAGE/${USERDATA_NAME}_dirty"
 

@@ -23,11 +23,17 @@ USERDATA_BYTES="${USERDATA_BYTES:-17179869184}"   # 16 GiB
 BB=$(which busybox 2>/dev/null || echo "/data/adb/ksu/bin/busybox")
 [ -x "$BB" ] || BB=$(find /data/adb /system -name busybox -type f 2>/dev/null | head -n 1)
 [ -x "$BB" ] || { echo "FATAL: busybox не найден"; exit 1; }
+# shellcheck source=apex_payload.sh
+. "$STAGE/apex_payload.sh"
 
 [ "$(id -u)" = 0 ] || { echo "FATAL: нужен root"; exit 1; }
 PATCH_DIR=$(sh "$STAGE/apk_image_profile.sh" launch) || exit 1
-USERDATA_NAME=userdata
-if [ "${PATCH_DIR##*/}" = xgsi-s948b ]; then USERDATA_NAME=userdata-xgsi; fi
+GUEST_SDK=
+if [ -s "$PATCH_DIR/guest_sdk" ]; then
+    GUEST_SDK=$(cat "$PATCH_DIR/guest_sdk") || exit 1
+    case "$GUEST_SDK" in ''|*[!0-9]*) echo "FATAL: неверный SDK гостя"; exit 1 ;; esac
+fi
+USERDATA_NAME=$(sh "$STAGE/apk_image_profile.sh" userdata) || exit 1
 USERDATA="$STAGE/$USERDATA_NAME.img"
 DIRTY="$STAGE/${USERDATA_NAME}_dirty"
 # Страховка: stage должен быть ровно там, где задумано.
@@ -105,7 +111,7 @@ fi
 
 mkdir -p "$ROOTFS"
 if ! $BB mount | grep -q "$ROOTFS "; then
-    for l in $($BB losetup -a 2>/dev/null | grep "system.raw" | cut -d: -f1); do
+    for l in $(stage_loops "$STAGE/system.raw"); do
         $BB losetup -d "$l" 2>/dev/null || true
     done
     LOOP=$($BB losetup -f 2>/dev/null)
@@ -191,6 +197,61 @@ if [ ! -f "$PROPS_SNAP/properties_serial" ] || [ -f "$PROPS_SNAP/.stale" ]; then
         echo "WARNING: property area snapshot failed — guest setprop will FAIL"
     fi
 fi
+if [ -n "$GUEST_SDK" ]; then
+    guest_build="$ROOTFS/system/build.prop"
+    guest_full_sdk=$("$BB" sed -n 's/^ro\.build\.version\.sdk_full=//p' "$guest_build") || exit 1
+    case "$guest_full_sdk" in
+        "$GUEST_SDK".*) ;;
+        *) echo "FATAL: SDK гостя не совпадает с полной версией $guest_full_sdk"; exit 1 ;;
+    esac
+    # The guest framework uses this property to validate the minSdk of preinstalled APKs.
+    host_area=$("$BB" stat -c '%d:%i' /dev/__properties__/properties_serial) || exit 1
+    guest_area=$("$BB" stat -c '%d:%i' "$PROPS_SNAP/properties_serial") || exit 1
+    if [ "$host_area" = "$guest_area" ] || ! "$BB" unshare -m /system/bin/sh -c '
+        set -eu
+        bb=$1
+        "$bb" mount --make-rprivate /dev
+        "$bb" mount --bind "$2" /dev/__properties__
+        [ "$("$bb" stat -c "%d:%i" /dev/__properties__/properties_serial)" = "$3" ]
+        # Direct mmap writes stay in the mounted snapshot. The host property
+        # service keeps running in its original namespace.
+        rp=$4
+        set_guest_prop() {
+            if [ "$(/system/bin/getprop "$1")" != "$2" ]; then
+                "$rp" -n "$1" "$2"
+            fi
+            [ "$(/system/bin/getprop "$1")" = "$2" ]
+        }
+        while IFS="=" read -r name value; do
+            case "$name" in
+                ro.build.version.sdk|ro.build.version.sdk_full|\
+                ro.build.version.release|ro.build.version.release_or_codename|\
+                ro.build.version.release_or_preview_display|ro.build.version.codename|\
+                ro.build.version.all_codenames|ro.build.version.known_codenames|\
+                ro.build.version.preview_sdk|ro.build.version.preview_sdk_fingerprint)
+                    set_guest_prop "$name" "$value"
+                    ;;
+            esac
+        done < "$5"
+        if [ -f "$8" ]; then
+            while IFS="=" read -r name value; do
+                case "$name:$value" in
+                    ro.config.isolated_compilation_enabled:false|persist.sysui.disableBlur:true)
+                        set_guest_prop "$name" "$value"
+                        ;;
+                    *) echo "Unsupported guest boot property: $name" >&2; exit 1 ;;
+                esac
+            done < "$8"
+        fi
+        [ "$(/system/bin/getprop ro.build.version.sdk)" = "$6" ]
+        [ "$(/system/bin/getprop ro.build.version.sdk_full)" = "$7" ]
+    ' sh "$BB" "$PROPS_SNAP" "$guest_area" "${RP:-resetprop}" "$guest_build" "$GUEST_SDK" "$guest_full_sdk" \
+        "$PATCH_DIR/boot.properties"; then
+        echo "FATAL: не удалось выставить SDK $GUEST_SDK в копии свойств гостя"
+        exit 1
+    fi
+    echo "Guest property SDK: $guest_full_sdk (isolated snapshot)"
+fi
 if [ -f "$PROPS_SNAP/properties_serial" ]; then
     $BB umount -l "$ROOTFS/dev/__properties__" 2>/dev/null || true
     $BB mount --bind "$PROPS_SNAP" "$ROOTFS/dev/__properties__" \
@@ -226,11 +287,22 @@ fi
 $BB mount | grep -q "$ROOTFS/vendor "      || $BB mount --bind /vendor "$ROOTFS/vendor"
 [ -d /odm ]          && { $BB mount | grep -q "$ROOTFS/odm "          || $BB mount --bind /odm "$ROOTFS/odm"; }
 [ -d /vendor_dlkm ]  && { $BB mount | grep -q "$ROOTFS/vendor_dlkm "  || $BB mount --bind /vendor_dlkm "$ROOTFS/vendor_dlkm"; }
-# apexd — host-демон: system_server контейнера парсит пути, которые видит host
-# apexd (/system/apex, /system_ext/apex). Держим одинаковые пути.
+# The GSI's /system_ext is an absolute symlink to /system/system_ext.
+# Use the target below ROOTFS so the bind cannot resolve back into the host.
 if [ -d /system_ext/apex ]; then
-    mkdir -p "$ROOTFS/system_ext/apex"
-    $BB mount | grep -q "$ROOTFS/system_ext/apex " || $BB mount --bind /system_ext/apex "$ROOTFS/system_ext/apex"
+    guest_system_ext="$ROOTFS/system_ext"
+    if [ -L "$guest_system_ext" ]; then
+        case "$("$BB" readlink "$guest_system_ext")" in
+            /system/system_ext) guest_system_ext="$ROOTFS/system/system_ext" ;;
+            *) echo "FATAL: неизвестный путь системного раздела GSI"; exit 1 ;;
+        esac
+    fi
+    guest_ext_apex="$guest_system_ext/apex"
+    if [ -d "$guest_ext_apex" ] && [ ! -L "$guest_ext_apex" ]; then
+        if ! "$BB" mount | grep -Fq " $guest_ext_apex "; then
+            "$BB" mount --bind /system_ext/apex "$guest_ext_apex" || exit 1
+        fi
+    fi
 fi
 # [БЕЗОПАСНО] rbind /mnt — host /mnt-поддеревья доступны гостю на чтение;
 # скрипты гостя сами в них не пишут, а /mnt/user накрывается tmpfs в inner.
@@ -248,8 +320,13 @@ echo "=== 4c. Optional GSI patches (если есть в stage) ==="
 # [БЕЗОПАСНО] bind файлов из stage внутрь rootfs — реальный /data не трогаем
 if [ -f "$PATCH_DIR/services_patched.jar" ]; then
     $BB umount -l "$ROOTFS/system/framework/services.jar" 2>/dev/null || true
-    $BB mount --bind "$PATCH_DIR/services_patched.jar" "$ROOTFS/system/framework/services.jar" \
-        && echo "Bound services_patched.jar"
+    if $BB mount --bind "$PATCH_DIR/services_patched.jar" "$ROOTFS/system/framework/services.jar" &&
+       $BB cmp -s "$PATCH_DIR/services_patched.jar" "$ROOTFS/system/framework/services.jar"; then
+        echo "Bound services_patched.jar"
+    else
+        echo "FATAL: не удалось подключить services.jar для гостя"
+        exit 1
+    fi
 fi
 if [ -f "$PATCH_DIR/framework_patched.jar" ]; then
     $BB umount -l "$ROOTFS/system/framework/framework.jar" 2>/dev/null || true
@@ -328,8 +405,6 @@ echo "=== 8. Direct-mounting GSI APEX payloads ==="
 # ПОВЕРХ GSI-корня — на следующем прогоне glob видит vivo-файлы, GSI-capex
 # теряются, BCP обрезается (nfcservices!), NCDFE. Поэтому ИСТИНА — кэш
 # $STAGE/payload_*.img: сначала монтируем его, glob capex — только для новых.
-# shellcheck source=apex_payload.sh
-. "$STAGE/apex_payload.sh"
 mount_payload_file() {
     local SRC="$1" TARGET="$2" IMG="$3" DEST LOOP vdir minor
     case "$TARGET" in
@@ -353,7 +428,7 @@ mount_payload_file() {
     $BB umount -l "$DEST" 2>/dev/null || true
     # Переиспользуем loop, уже привязанный к этому IMG (иначе loops утекают
     # при каждом прогоне — секция 7 umount'ит маунты, но не detach'ит loop).
-    LOOP=$($BB losetup -a 2>/dev/null | grep -F "$IMG" | cut -d: -f1 | head -n 1)
+    LOOP=$(stage_loops "$IMG" | head -n 1)
     if [ -z "$LOOP" ]; then
         LOOP=$($BB losetup -f 2>/dev/null)
         [ -n "$LOOP" ] || { echo "FATAL: нет свободного loop-устройства"; return 0; }
@@ -469,10 +544,21 @@ done
 $BB mount --make-rprivate "$ROOTFS" 2>/dev/null || true
 audit_leak "9b"
 
+if [ "${PATCH_DIR##*/}" = evox-12.4-20261201 ]; then
+    telecom_ready=0
+    for apk in "$ROOTFS"/apex/com.android.telephonycore/priv-app/TelecomServiceResources@*/TelecomServiceResources.apk; do
+        [ -s "$apk" ] && telecom_ready=1
+    done
+    if [ "$telecom_ready" != 1 ]; then
+        echo "FATAL: не найдены ресурсы Telecom в APEX EvoX"
+        exit 1
+    fi
+fi
+
 # --- 5.1 Подготовка sparse-образа ----------------------------------------
 # [БЕЗОПАСНО] образ и его метаданные лежат в $STAGE; host /data не трогаем.
 $BB umount -l "$ROOTFS/data" 2>/dev/null || true
-for l in $($BB losetup -a 2>/dev/null | grep -F "$USERDATA" | cut -d: -f1); do
+for l in $(stage_loops "$USERDATA"); do
     $BB losetup -d "$l" 2>/dev/null || true
 done
 
@@ -533,7 +619,7 @@ if [ "$NEED_MKFS" = "1" ]; then
 fi
 
 # --- 5.4 loop-mount образа ------------------------------------------------
-LOOP=$($BB losetup -a 2>/dev/null | grep -F "$USERDATA" | cut -d: -f1 | head -n 1)
+LOOP=$(stage_loops "$USERDATA" | head -n 1)
 if [ -z "$LOOP" ]; then
     LOOP=$($BB losetup -f 2>/dev/null)
     [ -n "$LOOP" ] || { echo "FATAL: нет свободного loop-устройства"; exit 1; }
@@ -570,16 +656,20 @@ fi
 
 if [ -s "$PATCH_DIR/guest_sdk" ]; then
     # Some vendor GSIs have no /system/xbin in the read-only system image.
-    # This directory lives on the XGSI's separate, root-owned guest userdata.
+    # This directory lives on separate, root-owned guest userdata.
     helper_dir="$ROOTFS/data/origing-si"
     [ ! -L "$helper_dir" ] || exit 1
     mkdir -p "$helper_dir" || exit 1
     chown 0:0 "$helper_dir" && chmod 700 "$helper_dir" || exit 1
-    rm -f "$helper_dir/busybox" "$helper_dir/guest_classpath.sh" "$helper_dir/guest_sdk" || exit 1
+    rm -f "$helper_dir/busybox" "$helper_dir/guest_classpath.sh" "$helper_dir/guest_sdk" \
+        "$helper_dir/classpath.exports" || exit 1
     cp "$BB" "$helper_dir/busybox" &&
         cp "$STAGE/guest_classpath.sh" "$helper_dir/guest_classpath.sh" &&
         cp "$PATCH_DIR/guest_sdk" "$helper_dir/guest_sdk" &&
         chmod 755 "$helper_dir/busybox" || exit 1
+    if [ -f "$PATCH_DIR/classpath.exports" ]; then
+        cp "$PATCH_DIR/classpath.exports" "$helper_dir/classpath.exports" || exit 1
+    fi
 fi
 
 # drop_uid: keystore2 должен работать от uid keystore (1017), как его
@@ -984,7 +1074,7 @@ echo "=== 9c. Verify zygote_exec classpaths against this GSI ==="
 # SYSTEMSERVERCLASSPATH от сборки WeWaffles. Сверяем каждый jar с этим GSI.
 BINSTR=$($BB strings "$PATCH_DIR/zygote_exec" 2>/dev/null)
 if [ -s "$PATCH_DIR/guest_sdk" ]; then
-    echo "Classpath будет получен из APEX гостя при запуске"
+    echo "Будет использован classpath гостевого профиля"
 elif [ -n "$BINSTR" ]; then
     check_list() {
         list="$1"; label="$2"

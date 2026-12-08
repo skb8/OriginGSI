@@ -57,6 +57,13 @@ sdk="$1"
 shift
 case "$sdk" in ""|*[!0-9]*) fail "Некорректная версия SDK: $sdk" ;; esac
 
+# An exact-image profile can supply exports derived offline from its own APEX.
+exports="${0%/*}/classpath.exports"
+if [ -s "$exports" ]; then
+    load_classpaths "$exports" ""
+    exec "$@"
+fi
+
 # This mode runs inside the prepared guest root after its APEX mounts.
 derive=/apex/com.android.sdkext/bin/derive_classpath
 [ -x "$derive" ] || fail "В гостевом APEX sdkext отсутствует derive_classpath"

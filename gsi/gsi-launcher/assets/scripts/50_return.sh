@@ -17,11 +17,13 @@
 STAGE="/data/local/tmp/z9_stage"
 ROOTFS="$STAGE/rootfs"
 USERDATA_NAME=$(cat "$STAGE/data/session_userdata" 2>/dev/null)
-case "$USERDATA_NAME" in userdata|userdata-xgsi) ;; *) USERDATA_NAME=userdata ;; esac
+case "$USERDATA_NAME" in userdata|userdata-xgsi|userdata-evox) ;; *) USERDATA_NAME=userdata ;; esac
 USERDATA="$STAGE/$USERDATA_NAME.img"
 DIRTY="$STAGE/${USERDATA_NAME}_dirty"
 BB=$(which busybox 2>/dev/null || echo "/data/adb/ksu/bin/busybox")
 [ -x "$BB" ] || BB=$(find /data/adb /system -name busybox -type f 2>/dev/null | head -n 1)
+# shellcheck source=apex_payload.sh
+. "$STAGE/apex_payload.sh"
 RP=$(which resetprop 2>/dev/null)
 [ -x "$RP" ] || for c in /data/adb/ksu/bin/resetprop /data/adb/magisk/resetprop; do
     [ -x "$c" ] && RP="$c" && break
@@ -41,23 +43,32 @@ date +%s > "$STAGE/data/session_end" 2>/dev/null || true
 # оставляет старый root смонтированным в /postinstall. В host-namespace
 # такой точки монтирования нет (20_prepare создаёт только $ROOTFS/postinstall
 # как каталог), поэтому совпасть с host-процессом фильтр не может.
-# is_guest_pid — та же проверка для одиночных PID (keystore2).
-# Проверено на устройстве (unshare+pivot_root dry-run): readlink/stat
-# /proc/<pid>/root в чужом mount-ns ненадёжны (возвращают "/" и не тот dev).
-# Поэтому вторичные признаки — /postinstall и loop-root из $STAGE.
-GUEST_LOOPS=" $($BB losetup -a 2>/dev/null | $BB grep -F "$STAGE/" | $BB cut -d: -f1 | $BB tr '\n' ' ')"
+# Новые профили отсоединяют /postinstall. Для них ищем точный backing
+# корня процесса в mountinfo. Поля перед разделителем "-" факультативны.
+GUEST_LOOPS=$(stage_loops "$STAGE/system.raw" | "$BB" tr '\n' ' ')
+
+has_guest_root() {
+    local id parent dev root mountpoint options fields source
+    # Read each PID separately. A PID disappearing during a multi-file awk
+    # scan can abort the scan before the remaining guest processes are found.
+    { IFS=' ' read -r id parent dev root mountpoint options fields < "$1"; } 2>/dev/null || return 1
+    [ "$mountpoint" = / ] || return 1
+    case " $fields" in *' - '*) ;; *) return 1 ;; esac
+    fields=${fields#*- }
+    fields=${fields#* }
+    source=${fields%% *}
+    [ -n "$source" ] || return 1
+    case " $GUEST_LOOPS" in *" $source "*) return 0 ;; esac
+    return 1
+}
 
 is_guest_pid() {
     _p=$1
     case "$_p" in ''|*[!0-9]*) return 1 ;; esac
     [ "$_p" -gt 1 ] || return 1
     [ "$_p" = "$$" ] && return 1
-    $BB grep -q " /postinstall " "/proc/$_p/mountinfo" 2>/dev/null && return 0
-    _src=$($BB awk '$5=="/" {print $10; exit}' "/proc/$_p/mountinfo" 2>/dev/null)
-    case "$GUEST_LOOPS" in
-        *" $_src "*) return 0 ;;
-    esac
-    return 1
+    has_guest_root "/proc/$_p/mountinfo" ||
+        "$BB" grep -q ' /postinstall ' "/proc/$_p/mountinfo" 2>/dev/null
 }
 
 # Весь вывод — в отдельный persistent-лог: после сброса видно, на каком шаге
@@ -149,31 +160,25 @@ done
 # 2. Убиваем гостевые процессы.
 #    ЗАПРЕЩЕНО убивать по имени: vold, apexd, audioserver, cameraserver,
 #    media.player, vendor.* — они общие с host и не были остановлены.
-# Гостевые процессы: один grep по всем mountinfo (быстро, ~1000 файлов).
+# Сначала смотрим все процессы, затем перечитываем идентичность перед сигналом.
 guest_pids() {
-    $BB grep -l " /postinstall " /proc/[0-9]*/mountinfo 2>/dev/null \
-        | $BB sed 's#^/proc/##; s#/mountinfo$##'
-}
-# Медленный резерв (на случай, если гость отмонтировал /postinstall):
-# проверяем корень каждого процесса. Запускаем только если контейнер
-# действительно смонтирован — иначе это лишние секунды при пустом возврате.
-guest_pids_slow() {
-    for p in /proc/[0-9]*; do
-        _g=${p#/proc/}
-        is_guest_pid "$_g" && echo "$_g"
+    local record pid
+    for record in /proc/[0-9]*/mountinfo; do
+        has_guest_root "$record" || continue
+        pid=${record#/proc/}
+        printf '%s\n' "${pid%/mountinfo}"
     done
+    "$BB" grep -l ' /postinstall ' /proc/[0-9]*/mountinfo 2>/dev/null |
+        "$BB" sed 's#^/proc/##; s#/mountinfo$##'
 }
-GPIDS=$(guest_pids)
-if [ -z "$GPIDS" ] && { $BB grep -q " $ROOTFS/data " /proc/self/mountinfo 2>/dev/null \
-        || $BB losetup -a 2>/dev/null | $BB grep -qF "$USERDATA"; }; then
-    GPIDS=$(guest_pids_slow)
-fi
+GPIDS=$(guest_pids | "$BB" sort -u)
 if [ -n "$GPIDS" ]; then
     echo "guest processes: $(echo $GPIDS | wc -w) — останавливаю"
     for gp in $GPIDS; do
+        is_guest_pid "$gp" || continue
         echo "  kill $gp $(tr '\0' ' ' < "/proc/$gp/cmdline" 2>/dev/null | cut -c1-90)"
+        kill -9 "$gp" 2>/dev/null || true
     done
-    kill -9 $GPIDS 2>/dev/null || true
     panel_on
     sleep 2
     panel_on
@@ -275,7 +280,7 @@ fi
 # сразу после kill -9, поэтому отцепляем с повторами.
 i=0
 while [ "$i" -lt 12 ]; do
-    BUSY=$($BB losetup -a 2>/dev/null | grep -F "$USERDATA" | cut -d: -f1)
+    BUSY=$(stage_loops "$USERDATA")
     [ -z "$BUSY" ] && break
     for l in $BUSY; do
         $BB losetup -d "$l" 2>/dev/null || true
@@ -284,19 +289,15 @@ while [ "$i" -lt 12 ]; do
     sleep 0.5
 done
 if ! $BB grep -q " $ROOTFS/data " /proc/self/mountinfo 2>/dev/null \
-        && ! $BB losetup -a 2>/dev/null | grep -q -F "$USERDATA"; then
+        && [ -z "$(stage_loops "$USERDATA")" ]; then
     rm -f "$DIRTY" 2>/dev/null || true
 else
     echo "guest /data не отцеплен — dirty-флаг оставлен для e2fsck"
 fi
 
 # 3a. Снимаем mount-и rootfs и payload-loop'ы.
-$BB umount -l "$ROOTFS/system/xbin" 2>/dev/null || true
-for l in $($BB losetup -a 2>/dev/null | grep -E "system\.raw|payload.*\.img" | cut -d: -f1); do
-    # [БЕЗОПАСНО] detach только loop-ов, указывающих на наши образы в $STAGE
-    $BB umount -l "$ROOTFS/apex" 2>/dev/null || true
-    $BB umount -l "$ROOTFS/dev" 2>/dev/null || true
-    $BB umount -l "$ROOTFS" 2>/dev/null || true
+$BB umount -l "$ROOTFS" 2>/dev/null || true
+for l in $(stage_loops "$STAGE/system.raw") $(stage_loops "$STAGE/payload_*.img"); do
     $BB losetup -d "$l" 2>/dev/null || true
 done
 
@@ -306,11 +307,7 @@ done
 #     старта UI. Перезапускаем netd (init поднимет заново): in-memory
 #     состояние сетей очищается, host system_server ниже создаст свои.
 kill -9 $(pidof netd) 2>/dev/null || true
-for i in $(seq 1 40); do
-    sleep 0.5
-    timeout 2 ndc interface list >/dev/null 2>&1 && break
-done
-echo "netd restarted: pid=$(pidof netd)"
+setprop ctl.start netd 2>/dev/null || true
 
 # 4. Стартуем host zygote (SF уже запущен в 2a) и остальные сервисы.
 panel_on

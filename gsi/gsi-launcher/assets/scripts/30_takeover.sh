@@ -23,6 +23,7 @@ done
 
 export BB
 export STAGE
+export RP
 
 set_prop() {
     if [ -n "$RP" ] && [ -x "$RP" ]; then
@@ -231,9 +232,16 @@ fi
 
 if [ -s "$PATCH_DIR/guest_sdk" ]; then
     # Verify the guest's classpaths before host Zygote and UI are stopped.
+    guest_sdk=$(cat "$PATCH_DIR/guest_sdk")
+    full_sdk=$("$BB" sed -n 's/^ro\.build\.version\.sdk_full=//p' "$ROOTFS/system/build.prop")
+    if [ "$(/system/bin/chroot "$ROOTFS" /system/bin/getprop ro.build.version.sdk)" != "$guest_sdk" ] ||
+       [ "$(/system/bin/chroot "$ROOTFS" /system/bin/getprop ro.build.version.sdk_full)" != "$full_sdk" ]; then
+        echo "ERROR: guest SDK property is not $guest_sdk"
+        exit 1
+    fi
     /system/bin/chroot "$ROOTFS" /system/bin/sh /data/origing-si/guest_classpath.sh \
-        "$(cat "$PATCH_DIR/guest_sdk")" /data/zygote_exec --check-classpath || {
-        echo "ERROR: XGSI classpath preflight failed"
+        "$guest_sdk" /data/zygote_exec --check-classpath || {
+        echo "ERROR: guest classpath preflight failed"
         exit 1
     }
 fi
@@ -353,10 +361,15 @@ fi
 # DNS "unknown host"). Перезапускаем netd: init поднимет его заново
 # (critical service), состояние сетей станет чистым. Это надёжнее
 # ndc network destroy, который на этом ядре может зависнуть навсегда.
-kill -9 $(pidof netd) 2>/dev/null || true
-for i in $(seq 1 40); do
+old_netd=$(pidof netd)
+[ -z "$old_netd" ] || kill -9 $old_netd 2>/dev/null || true
+for i in $(seq 1 12); do
     sleep 0.5
-    timeout 2 ndc interface list >/dev/null 2>&1 && break
+    new_netd=$(pidof netd)
+    if [ -n "$new_netd" ] && [ "$new_netd" != "$old_netd" ] &&
+       timeout 2 service check netd 2>/dev/null | grep -q '^Service netd: found$'; then
+        break
+    fi
 done
 echo "netd restarted: pid=$(pidof netd)"
 
@@ -517,38 +530,54 @@ chmod 755 "$ROOTFS/data/zygote_exec"
 # "Untracked pid ... exited with status 0" сразу после ART init.
 # Защита от обрыва ADB обеспечивается тем, что сам 30_takeover.sh запускается
 # через setsid (см. команду запуска) — дети не лидеры сессии.
-$BB unshare -m $BB sh "$STAGE/data/master_inner.sh" </dev/null >"$STAGE/data/takeover.log" 2>&1 &
+if [ -s "$PATCH_DIR/guest_sdk" ]; then
+    (
+        "$BB" unshare -m "$BB" sh "$STAGE/data/master_inner.sh"
+        result=$?
+        if [ ! -f "$STAGE/data/session_end" ]; then
+            echo "Guest Zygote exited (status $result)"
+            echo "guest zygote exited ($result)" > "$STAGE/data/session_reason"
+            sh "$STAGE/50_return.sh"
+        fi
+    ) </dev/null >"$STAGE/data/takeover.log" 2>&1 &
+else
+    $BB unshare -m $BB sh "$STAGE/data/master_inner.sh" </dev/null >"$STAGE/data/takeover.log" 2>&1 &
+fi
 TAKEOVER_PID=$!
 echo "Takeover daemon PID: $TAKEOVER_PID"
 
 # --- UI activator ----------------------------------------------------------------
 # Ждём system_server гостя и доводим UI. bpftool — опционален (нет в stage ->
 # пропускается bpf-часть; маршруты чинит net_fix.sh).
+guest_root_dev=$("$BB" awk -v root="$ROOTFS" '$5 == root { print $3; exit }' /proc/self/mountinfo)
 $SETSID $BB sh -c "
 BB=\"$BB\"
 [ -n \"\$BB\" ] || BB=\$(which busybox 2>/dev/null || echo /data/adb/ksu/bin/busybox)
+guest_cmd() { \"\$BB\" nsenter -t \"\$PID\" -m -r -w \"\$@\"; }
 while true; do
     sleep 2
+    [ -f '$STAGE/data/session_end' ] && exit 0
     PID=\$(pidof system_server | awk '{print \$1}')
-    if [ -n \"\$PID\" ]; then
-        if $BB nsenter -t \$PID -m /system/bin/dumpsys window 2>/dev/null | grep -q 'mStatusBar'; then
+    if [ -n \"\$PID\" ] && \"\$BB\" awk -v dev='$guest_root_dev' \
+            '\$5 == \"/\" && \$3 == dev { found=1 } END { exit !found }' \"/proc/\$PID/mountinfo\"; then
+        if guest_cmd /system/bin/dumpsys -t 3 window 2>/dev/null | grep -q 'mStatusBar'; then
             echo '[UI Activator] WindowManager ready'
             setprop service.bootanim.exit 1
             kill -9 \$(pidof bootanimation) 2>/dev/null
             sleep 1
-            $BB nsenter -t \$PID -m /system/bin/svc power stayon true
-            $BB nsenter -t \$PID -m /system/bin/settings put secure navigation_mode 2 2>/dev/null
-            $BB nsenter -t \$PID -m /system/bin/cmd overlay enable-exclusive \
+            guest_cmd /system/bin/svc power stayon true
+            guest_cmd /system/bin/settings put secure navigation_mode 2 2>/dev/null
+            guest_cmd /system/bin/cmd overlay enable-exclusive \
                 --category com.android.internal.systemui.navbar.gestural 2>/dev/null
-            $BB nsenter -t \$PID -m /system/bin/input keyevent 224
-            $BB nsenter -t \$PID -m /system/bin/input keyevent 82
-            $BB nsenter -t \$PID -m /system/bin/am unlock-user 0
-            $BB nsenter -t \$PID -m /system/bin/am start -a android.intent.action.MAIN \
+            guest_cmd /system/bin/input keyevent 224
+            guest_cmd /system/bin/input keyevent 82
+            guest_cmd /system/bin/am unlock-user 0
+            guest_cmd /system/bin/am start -a android.intent.action.MAIN \
                 -c android.intent.category.HOME
             echo '[UI Activator] Home activated'
-            $BB nsenter -t \$PID -m /system/bin/sh /data/local/tmp/fix_app_dirs.sh 2>/dev/null
+            guest_cmd /system/bin/sh /data/local/tmp/fix_app_dirs.sh 2>/dev/null
             if [ -x /system/bin/bpftool ] || [ -x \"$STAGE/bpftool\" ]; then
-                for uid in \$($BB nsenter -t \$PID -m /system/bin/pm list packages -U 2>/dev/null | grep -o 'uid:[0-9]*' | cut -d: -f2 | sort -u); do
+                for uid in \$(guest_cmd /system/bin/pm list packages -U 2>/dev/null | grep -o 'uid:[0-9]*' | cut -d: -f2 | sort -u); do
                     [ -n \"\$uid\" ] || continue
                     b0=\$(printf \"%02x\" \$((uid & 0xff)))
                     b1=\$(printf \"%02x\" \$(((uid >> 8) & 0xff)))
@@ -560,7 +589,7 @@ while true; do
             fi
             DEF_IF=\$(ip route | grep -o 'dev [^ ]*' | head -n 1 | awk '{print \$2}')
             [ -n \"\$DEF_IF\" ] && ip route add default dev \"\$DEF_IF\" 2>/dev/null
-            $BB nsenter -t \$PID -m /system/bin/sm mount \"emulated;0\" 2>/dev/null
+            guest_cmd /system/bin/sm mount \"emulated;0\" 2>/dev/null
             break
         fi
     fi

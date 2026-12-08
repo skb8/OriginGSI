@@ -1,5 +1,19 @@
 #!/system/bin/sh
 
+# LOOP_GET_STATUS64 truncates backing filenames. Read the full kernel path.
+stage_loops() {
+    local record backing name
+    for record in /sys/block/loop*/loop/backing_file; do
+        { IFS= read -r backing < "$record"; } 2>/dev/null || continue
+        case "$backing" in
+            $1)
+                name=${record#/sys/block/}
+                printf '/dev/block/%s\n' "${name%%/*}"
+                ;;
+        esac
+    done
+}
+
 # apex_manifest.proto, field 1: length-delimited module name.
 # The build tools write it first. Reject an absent or malformed name before
 # using the value in a staging or mount path.

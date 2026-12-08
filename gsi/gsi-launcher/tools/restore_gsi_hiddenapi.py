@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Preserve Samsung's raw hidden-API flags when repacking DEX 041 as standalone DEX."""
+"""Preserve raw hidden-API flags when repacking a supported guest framework."""
 
 import argparse
 import hashlib
 from pathlib import Path
+import re
 import struct
 import zipfile
 import zlib
@@ -128,20 +129,29 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     with zipfile.ZipFile(args.stock) as src, zipfile.ZipFile(args.repacked) as repacked:
-        original = src.read("classes.dex")
-        headers = []
-        offset = 0
-        while offset < len(original):
-            if original[offset:offset+8] != b"dex\n041\0":
-                raise ValueError(f"Expected a DEX container header at {offset}")
-            headers.append(offset)
-            length = struct.unpack_from("<I", original, offset + 32)[0]
-            if length < 120 or offset + length > len(original):
-                raise ValueError("Invalid DEX container length")
-            offset += length
+        original_segments = []
+        for name in src.namelist():
+            if not re.fullmatch(r"classes[0-9]*\.dex", name):
+                continue
+            data = src.read(name)
+            if data[:8] == b"dex\n039\0":
+                original_segments.append((data, 0))
+                continue
+
+            offset = 0
+            while offset < len(data):
+                if data[offset:offset+8] != b"dex\n041\0":
+                    raise ValueError(f"Expected a DEX container header at {offset}")
+                original_segments.append((data, offset))
+                length = struct.unpack_from("<I", data, offset + 32)[0]
+                if length < 120 or offset + length > len(data):
+                    raise ValueError("Invalid DEX container length")
+                offset += length
+        if not original_segments:
+            raise ValueError("Stock framework has no DEX entries")
 
         with zipfile.ZipFile(args.output, "x", compression=zipfile.ZIP_DEFLATED) as out:
-            for i, header in enumerate(headers, 1):
+            for i, (original, header) in enumerate(original_segments, 1):
                 name = "classes.dex" if i == 1 else f"classes{i}.dex"
                 data, count = restore(Dex(original, header), repacked.read(name))
                 out.writestr(name, data)

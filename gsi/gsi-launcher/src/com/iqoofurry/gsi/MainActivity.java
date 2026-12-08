@@ -287,7 +287,7 @@ public class MainActivity extends Activity {
             setColor(imgStatus, R.color.warn);
         } else if ("supported".equals(profile)) {
             imgStatus.setText("1".equals(status.get("image_experimental"))
-                    ? "Пробный профиль XGSI" : "Образ готов к запуску");
+                    ? "Пробный профиль GSI" : "Образ готов к запуску");
             setColor(imgStatus, R.color.ok);
         } else if (imageOk) {
             imgStatus.setText("SHA-256 будет проверен перед запуском");
@@ -510,7 +510,7 @@ public class MainActivity extends Activity {
         msg.append(battery > 0 ? "✓ Заряд " + battery + "%" : "• Заряд неизвестен");
         msg.append("\n• Свободно ").append(freeKb > 0 ? Pipeline.formatSize(freeKb * 1024L) : "?");
         if ("1".equals(status.get("image_experimental"))) {
-            msg.append("\n\nПробный профиль XGSI. Загрузка на iQOO ещё не подтверждена.");
+            msg.append("\n\nПробный профиль GSI. Загрузка на iQOO ещё не подтверждена.");
         }
         msg.append("\n\nЭкран перейдёт в гостевую систему, приложение закроется.");
         msg.append("\nВыход: Vol Up + Vol Down 2 секунды.");

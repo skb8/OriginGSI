@@ -28,7 +28,7 @@ final class GsiInfo {
             while ((line = reader.readLine()) != null) {
                 if (line.isEmpty() || line.startsWith("#")) continue;
                 String[] entry = line.split("\\|", -1);
-                if (entry.length != 4 || !SHA256.matcher(entry[0]).matches()) {
+                if (entry.length != 5 || !SHA256.matcher(entry[0]).matches()) {
                     throw new IOException("Некорректная запись профиля GSI");
                 }
                 if ("-".equals(entry[1])) continue;

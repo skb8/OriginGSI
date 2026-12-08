@@ -25,4 +25,10 @@ profiles/lineage-23.2-20260524/zygote_exec|payload/zygote_exec|755
 profiles/xgsi-s948b/framework_patched.jar|payload/xgsi/framework_patched.jar|644
 profiles/xgsi-s948b/zygote_exec|payload/xgsi/zygote_exec|755
 profiles/xgsi-s948b/guest_sdk|payload/xgsi/guest_sdk|644
+profiles/evox-12.4-20261201/framework_patched.jar|payload/evox/framework_patched.jar|644
+profiles/evox-12.4-20261201/services_patched.jar|payload/evox/services_patched.jar|644
+profiles/evox-12.4-20261201/classpath.exports|payload/evox/classpath.exports|644
+profiles/evox-12.4-20261201/boot.properties|payload/evox/boot.properties|644
+profiles/evox-12.4-20261201/zygote_exec|payload/xgsi/zygote_exec|755
+profiles/evox-12.4-20261201/guest_sdk|payload/xgsi/guest_sdk|644
 drop_uid|payload/drop_uid|755

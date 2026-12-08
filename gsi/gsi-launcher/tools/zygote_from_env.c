@@ -3,7 +3,10 @@
  * Build: cc -std=c11 -O2 -Wall -Wextra -Werror -static -o zygote_exec zygote_from_env.c
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <linux/magic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,6 +62,47 @@ static int private_socket_mount(void) {
     return found;
 }
 
+/* The launcher shell can leave extra descriptors for the takeover log open.
+ * Zygote only accepts its own sockets and allowlisted descriptors on fork. */
+static int close_inherited_descriptors(void) {
+    DIR *fds = opendir("/proc/self/fd");
+    if (fds == NULL) return -1;
+
+    int directory_fd = dirfd(fds);
+    for (;;) {
+        errno = 0;
+        const struct dirent *entry = readdir(fds);
+        if (entry == NULL) {
+            int failure = errno;
+            int result = closedir(fds);
+            if (failure == 0) return result;
+            errno = failure;
+            return -1;
+        }
+        char *end;
+        long fd = strtol(entry->d_name, &end, 10);
+        if (*end == '\0' && fd >= 3 && fd <= INT_MAX && fd != directory_fd) {
+            close((int)fd);
+        }
+    }
+}
+
+static int redirect_standard_streams(void) {
+    int null_fd = open("/dev/null", O_RDWR);
+    if (null_fd < 0) return -1;
+
+    for (int stream = STDIN_FILENO; stream <= STDERR_FILENO; stream++) {
+        if (dup2(null_fd, stream) < 0) {
+            int failure = errno;
+            if (null_fd > STDERR_FILENO) close(null_fd);
+            errno = failure;
+            return -1;
+        }
+    }
+    if (null_fd > STDERR_FILENO) close(null_fd);
+    return 0;
+}
+
 static int create_socket(const char *path, const char *env_name, uid_t uid, gid_t gid) {
     struct sockaddr_un address = {.sun_family = AF_UNIX};
     int length = snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
@@ -108,6 +152,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "A private guest tmpfs at /dev/socket and detached host root are required\n");
         return 1;
     }
+    if (close_inherited_descriptors() < 0) {
+        perror("close inherited Zygote descriptors");
+        return 1;
+    }
     const char *zygote = "/dev/socket/zygote";
     const char *usap = "/dev/socket/usap_pool_primary";
     mode_t previous_umask = umask(0077);
@@ -124,11 +172,19 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    umask(previous_umask);
-    execl("/system/bin/app_process64", "/system/bin/app_process64", "-Xzygote",
-          "/system/bin", "--zygote", "--start-system-server", "--socket-name=zygote",
-          (char *)NULL);
-    perror("/system/bin/app_process64");
+    /* ART can duplicate stderr during startup. Give it /dev/null like init
+     * does, and keep the takeover log only for reporting a failed exec. */
+    int log_fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+    if (redirect_standard_streams() < 0) {
+        if (log_fd >= 0) dprintf(log_fd, "redirect Zygote streams: %s\n", strerror(errno));
+    } else {
+        umask(previous_umask);
+        execl("/system/bin/app_process64", "/system/bin/app_process64", "-Xzygote",
+              "/system/bin", "--zygote", "--start-system-server", "--socket-name=zygote",
+              (char *)NULL);
+        if (log_fd >= 0) dprintf(log_fd, "/system/bin/app_process64: %s\n", strerror(errno));
+    }
+    if (log_fd >= 0) close(log_fd);
     close(ufd);
     close(zfd);
     unlink(usap);

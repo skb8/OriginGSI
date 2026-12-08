@@ -50,11 +50,16 @@ fi
 
 profile=
 label=
+userdata=userdata
 if [ -n "$hash" ] && [ -r "$PROFILES" ]; then
-    while IFS='|' read -r entry_sha entry_profile entry_label entry_mode; do
+    while IFS='|' read -r entry_sha entry_profile entry_label entry_mode entry_userdata; do
         [ "$entry_sha" = "$hash" ] || continue
         profile="$entry_profile"
         label="$entry_label"
+        case "$entry_userdata" in
+            userdata|userdata-xgsi|userdata-evox) userdata="$entry_userdata" ;;
+            *) if [ "$profile" = xgsi-s948b ]; then userdata=userdata-xgsi; fi ;;
+        esac
         break
     done < "$PROFILES"
 fi
@@ -67,13 +72,14 @@ case "$profile" in
         if [ -s "$candidate/framework_patched.jar" ] &&
            [ -x "$candidate/zygote_exec" ] &&
            { [ -s "$candidate/libsensorservice_patched.so" ] || [ -s "$candidate/guest_sdk" ]; }; then
-            profile_dir="$candidate"
+            if [ "$profile" != evox-12.4-20261201 ] ||
+               { [ -s "$candidate/classpath.exports" ] && [ -s "$candidate/boot.properties" ] &&
+                 [ -s "$candidate/services_patched.jar" ]; }; then
+                profile_dir="$candidate"
+            fi
         fi
         ;;
 esac
-
-userdata=userdata
-if [ "$profile" = xgsi-s948b ]; then userdata=userdata-xgsi; fi
 
 case "$MODE" in
     userdata) printf '%s\n' "$userdata" ;;

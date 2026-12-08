@@ -23,10 +23,11 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
-/** Ports just the LineageOS storage stub methods to the designated XGSI framework. */
-public final class PortXgsiFramework {
-    private static final String XGSI_SHA =
-            "9faf978e26b8a23ed8ab93e2d84ea139d39f7aadb6d0f69486a8c9bd17fcf6d2";
+/** Ports the LineageOS storage stub methods to a known guest framework. */
+public final class PortGsiFramework {
+    private static final Map<String, Integer> GUEST_SEGMENTS = Map.of(
+            "9faf978e26b8a23ed8ab93e2d84ea139d39f7aadb6d0f69486a8c9bd17fcf6d2", 7,
+            "9a3207545477fc57967c4e5cb3f4fa3d1cc2b35b98b781d1c6bc09abf4da5d6a", 6);
     private static final String DONOR_SHA =
             "f729ee88d8eb255eba8df689cbfb4d2e63a56de752841ff1778140cbf8999f05";
     private static final Set<String> TARGETS = Set.of(
@@ -36,15 +37,13 @@ public final class PortXgsiFramework {
     private static final Set<String> CLASSES = Set.of(
             "Landroid/os/IInstalld$Stub;", "Landroid/os/IVold$Stub;", "Landroid/os/IInstalld$Default;");
 
-    private static void verifySha(Path file, String expected) throws Exception {
+    private static String sha256(Path file) throws Exception {
         var digest = MessageDigest.getInstance("SHA-256");
         try (var input = Files.newInputStream(file)) {
             var buffer = new byte[128 * 1024];
             for (int n; (n = input.read(buffer)) != -1; ) digest.update(buffer, 0, n);
         }
-        if (!expected.equals(HexFormat.of().formatHex(digest.digest()))) {
-            throw new IllegalArgumentException("Unexpected framework SHA-256: " + file);
-        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     private static Map<String, MethodImplementation> extractDonor(Path donor) throws Exception {
@@ -80,7 +79,7 @@ public final class PortXgsiFramework {
                 continue;
             }
 
-            // Keep the Samsung method's declaration and metadata. Replace its code only.
+            // Keep the guest method's declaration and metadata. Replace its code only.
             if (!changed.add(key)) throw new IllegalStateException("Duplicate target method: " + key);
             methods.add(new ImmutableMethod(old.getDefiningClass(), old.getName(), old.getParameters(),
                     old.getReturnType(), old.getAccessFlags(), old.getAnnotations(),
@@ -102,7 +101,7 @@ public final class PortXgsiFramework {
 
     public static void main(String[] args) throws Exception {
         if (args.length != 4) {
-            throw new IllegalArgumentException("Usage: PortXgsiFramework XGSI_JAR DONOR_JAR WORK_DIR OUT_JAR");
+            throw new IllegalArgumentException("Usage: PortGsiFramework GUEST_JAR DONOR_JAR WORK_DIR OUT_JAR");
         }
         Path guest = Path.of(args[0]);
         Path donor = Path.of(args[1]);
@@ -110,12 +109,14 @@ public final class PortXgsiFramework {
         Path output = Path.of(args[3]);
         if (Files.exists(output)) throw new IllegalArgumentException("Output already exists: " + output);
 
-        verifySha(guest, XGSI_SHA);
-        verifySha(donor, DONOR_SHA);
+        Integer expectedSegments = GUEST_SEGMENTS.get(sha256(guest));
+        if (expectedSegments == null || !DONOR_SHA.equals(sha256(donor))) {
+            throw new IllegalArgumentException("Unexpected framework SHA-256");
+        }
         Map<String, MethodImplementation> bodies = extractDonor(donor);
         var input = DexFileFactory.loadDexContainer(guest.toFile(), null);
         List<String> entries = input.getDexEntryNames();
-        if (entries.size() != 7) throw new IllegalStateException("Unexpected XGSI DEX segment count");
+        if (entries.size() != expectedSegments) throw new IllegalStateException("Unexpected guest DEX segment count");
 
         Files.createDirectories(work);
         var changed = new HashSet<String>();
@@ -136,7 +137,7 @@ public final class PortXgsiFramework {
             dexFiles.add(path);
             System.out.printf("%s -> %s (%d classes)%n", name, filename, dex.getClasses().size());
         }
-        if (!changed.equals(TARGETS)) throw new IllegalStateException("XGSI is missing a target method");
+        if (!changed.equals(TARGETS)) throw new IllegalStateException("Guest is missing a target method");
 
         try (var stock = new ZipFile(guest.toFile());
              var jar = new ZipOutputStream(Files.newOutputStream(output))) {

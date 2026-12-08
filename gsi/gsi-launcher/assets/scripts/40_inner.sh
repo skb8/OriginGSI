@@ -31,7 +31,7 @@ BB=$(which busybox 2>/dev/null || true)
 if [ -s /data/origing-si/guest_sdk ]; then BB=/data/origing-si/busybox; fi
 
 if [ -s /data/origing-si/guest_sdk ]; then
-    # The XGSI launcher needs guest-owned Zygote sockets. Never create them
+    # The guest launcher needs its own Zygote sockets. Never create them
     # in an inherited host directory even if the mount command reports success.
     $BB mount --make-rprivate /dev || exit 1
     $BB mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /dev/socket || exit 1
@@ -40,7 +40,7 @@ if [ -s /data/origing-si/guest_sdk ]; then
         END { exit !private_tmpfs }
     ' /proc/self/mountinfo || { echo "FATAL: tmpfs гостевых сокетов не подтверждён"; exit 1; }
 
-    for s in logdw logd property_service netd mdns; do
+    for s in logdw logd property_service netd mdns lmkd; do
         [ -S "/postinstall/dev/socket/$s" ] || continue
         : > "/dev/socket/$s"
         $BB mount --bind "/postinstall/dev/socket/$s" "/dev/socket/$s" || exit 1

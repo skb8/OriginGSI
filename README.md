@@ -32,7 +32,7 @@ zygote и приложения — гостевыми. Управление вы
 - Подготовленный образ, payload и логи хранятся в `/data/local/tmp/z9_stage`.
   Стоковые данные не изменяются.
 
-Текущая версия APK: **1.8.7** (`versionCode 29`), пакет `com.iqoofurry.gsi`.
+Текущая версия APK: **1.8.10** (`versionCode 32`), пакет `com.iqoofurry.gsi`.
 
 ---
 
@@ -176,9 +176,20 @@ OriginOS (host)
 из APEX Samsung. Профиль хранит данные отдельно в `userdata-xgsi.img`.
 Загрузка этого профиля на iQOO пока не проверена.
 
+У Evolution X 12.4 VANILLA от 2026-12-01 есть отдельный пробный профиль
+на Android 17. Он использует заглушки хранилища в собственном framework,
+classpath из APEX EvoX и отдельный `userdata-evox.img`.
+Лаунчер задаёт SDK 37.0 в отдельной копии системных свойств гостя и выключает
+недоступную изолированную компиляцию и размытие диалогов EvoX. Патч
+`services.jar` пропускает сервис виртуализации OriginOS и добавляет
+гостевой TelephonyCore в список APEX для сканирования пакетов.
+На iQOO с OriginOS 16 проверены первый запуск, завершение мастера
+настройки и выход на рабочий стол EvoX.
+
 `payload.map` задаёт файлы в `$STAGE/profiles/<каталог профиля>`.
-Для повторной сборки JAR используются `tools/PortXgsiFramework.java`
-со smali-dexlib2 3.0.10 и затем `tools/restore_xgsi_hiddenapi.py`.
+Для повторной сборки JAR используются `tools/PortGsiFramework.java`
+со smali-dexlib2 3.0.10 и затем `tools/restore_gsi_hiddenapi.py`.
+`tools/PatchEvoxServices.java` собирает `services.jar` для указанного EvoX.
 
 ---
 
@@ -231,6 +242,10 @@ OriginOS (host)
 
 ## История версий
 
+- **1.8.10** — запуск Evolution X 12.4 до рабочего стола на iQOO,
+  подключение гостевого TelephonyCore и исправления возврата в OriginOS.
+- **1.8.9** — согласование SDK Android 17, путей APEX и дескрипторов Zygote.
+- **1.8.8** — пробный профиль Evolution X 12.4 с отдельными гостевыми данными.
 - **1.8.7** — установка патчей, сверка хеша и запуск в одном root-вызове.
 - **1.8.6** — пробный профиль Samsung XGSI с гостевыми заглушками хранилища
   и распознавание профилей из текущего APK после обновления.

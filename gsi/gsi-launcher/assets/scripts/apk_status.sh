@@ -30,7 +30,7 @@ else
     esac
 fi
 USERDATA_NAME=$(sh "$STAGE/apk_image_profile.sh" userdata 2>/dev/null)
-case "$USERDATA_NAME" in userdata|userdata-xgsi) ;; *) USERDATA_NAME=userdata ;; esac
+case "$USERDATA_NAME" in userdata|userdata-xgsi|userdata-evox) ;; *) USERDATA_NAME=userdata ;; esac
 USERDATA="$STAGE/$USERDATA_NAME.img"
 echo "userdata_present=$([ -f "$USERDATA" ] && echo 1 || echo 0)"
 echo "userdata_size=$(stat -c%s "$USERDATA" 2>/dev/null)"
